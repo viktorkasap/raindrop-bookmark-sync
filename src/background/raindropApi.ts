@@ -255,11 +255,13 @@ export async function deleteCollection(id: number): Promise<void> {
 export async function getRaindrops(
   collectionId: number,
   page = 0,
-  perPage = 50
+  perPage = 50,
+  manualOrder = false
 ): Promise<Raindrop[]> {
+  const sortQuery = manualOrder ? '&sort=-sort' : '';
   const response = await apiRequest<RaindropsResponse>(
     'GET',
-    `/raindrops/${collectionId}?page=${page}&perpage=${perPage}`
+    `/raindrops/${collectionId}?page=${page}&perpage=${perPage}${sortQuery}`
   );
 
   if (!response.result) {
@@ -270,14 +272,15 @@ export async function getRaindrops(
 }
 
 export async function getAllRaindropsInCollection(
-  collectionId: number
+  collectionId: number,
+  manualOrder = false
 ): Promise<Raindrop[]> {
   const allRaindrops: Raindrop[] = [];
   let page = 0;
   const perPage = 50;
 
   while (true) {
-    const raindrops = await getRaindrops(collectionId, page, perPage);
+    const raindrops = await getRaindrops(collectionId, page, perPage, manualOrder);
     allRaindrops.push(...raindrops);
 
     if (raindrops.length < perPage) {
