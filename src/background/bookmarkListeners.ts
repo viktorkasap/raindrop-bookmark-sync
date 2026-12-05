@@ -1,6 +1,6 @@
 // Firefox Bookmark Event Listeners
 
-import browser, { Bookmarks } from 'webextension-polyfill';
+import browser, { Bookmarks, Events } from 'webextension-polyfill';
 import {
   getSettings,
   findMappingByFirefoxId,
@@ -52,13 +52,13 @@ function scheduleReconcile(): void {
 
 // Shared cheap gate for every handler: never react to our own sync writes, and
 // only when connected + auto-sync on.
-async function syncActive(): Promise<boolean> {
+async function syncActive(orderOnly = false): Promise<boolean> {
   if (isSyncInProgress()) return false;
   const [authenticated, settings] = await Promise.all([
     isAuthenticated(),
     getSettings(),
   ]);
-  return authenticated && settings.enabled;
+  return authenticated && settings.enabled && (!orderOnly || settings.syncOrder === true);
 }
 
 // ==================== Event Listeners ====================
@@ -168,7 +168,8 @@ async function handleBookmarkMoved(
   id: string,
   moveInfo: Bookmarks.OnMovedMoveInfoType
 ): Promise<void> {
-  if (!(await syncActive())) return;
+  const orderOnly = moveInfo.oldParentId === moveInfo.parentId;
+  if (!(await syncActive(orderOnly))) return;
 
   // Relevant if the bookmark is already linked, or either end of the move is
   // within a synced tree. Reconcile re-derives the actual push/pull/move/delete
@@ -191,6 +192,16 @@ async function handleBookmarkMoved(
 
 // ==================== Listener Management ====================
 
+async function handleChildrenReordered(id: string): Promise<void> {
+  if (!(await syncActive(true))) return;
+  if (await hasSyncedAncestor(id)) scheduleReconcile();
+}
+
+// Chrome exposes this event; Firefox uses onMoved and has no equivalent event.
+const onChildrenReordered = (browser.bookmarks as Bookmarks.Static & {
+  onChildrenReordered?: Events.Event<(id: string) => void>;
+}).onChildrenReordered;
+
 let listenersRegistered = false;
 
 export function registerBookmarkListeners(): void {
@@ -203,6 +214,7 @@ export function registerBookmarkListeners(): void {
   browser.bookmarks.onRemoved.addListener(handleBookmarkRemoved);
   browser.bookmarks.onChanged.addListener(handleBookmarkChanged);
   browser.bookmarks.onMoved.addListener(handleBookmarkMoved);
+  onChildrenReordered?.addListener(handleChildrenReordered);
 
   listenersRegistered = true;
   logger.info('Bookmark listeners registered');
@@ -217,6 +229,7 @@ export function unregisterBookmarkListeners(): void {
   browser.bookmarks.onRemoved.removeListener(handleBookmarkRemoved);
   browser.bookmarks.onChanged.removeListener(handleBookmarkChanged);
   browser.bookmarks.onMoved.removeListener(handleBookmarkMoved);
+  onChildrenReordered?.removeListener(handleChildrenReordered);
 
   // Cancel any armed reconcile. Every teardown path (disable auto-sync,
   // disconnect/blank-slate, last mapping removed) calls this, so a pending

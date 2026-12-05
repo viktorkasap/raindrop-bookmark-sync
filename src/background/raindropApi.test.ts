@@ -12,6 +12,8 @@ import {
   getRootCollections,
   getCollection,
   updateCollection,
+  getAllRaindropsInCollection,
+  updateRaindrop,
 } from './raindropApi';
 import { clearApiToken, getApiToken } from './storage';
 
@@ -34,7 +36,79 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('manual bookmark ordering', () => {
+  it('keeps the API default order when manual sorting is disabled', async () => {
+    fetchMock.mockImplementation(async (req: Request) => {
+      expect(new URL(req.url).searchParams.has('sort')).toBe(false);
+      return jsonResponse({ result: true, items: [{ _id: 2 }, { _id: 7 }] });
+    });
+    expect((await getAllRaindropsInCollection(42)).map((r) => r._id)).toEqual([2, 7]);
+  });
+
+  it.each([51, 100, 101])('reads %s bookmarks in manual order across all pages', async (count) => {
+    const items = Array.from({ length: count }, (_, index) => ({ _id: count - index, sort: index * 10 })).reverse();
+    fetchMock.mockImplementation(async (req: Request) => {
+      const url = new URL(req.url);
+      const sorted = [...items].sort((a, b) => a.sort - b.sort);
+      const start = Number(url.searchParams.get('page')) * 50;
+      expect(url.searchParams.get('perpage')).toBe('50');
+      return jsonResponse({ result: true, items: sorted.slice(start, start + 50) });
+    });
+    expect((await getAllRaindropsInCollection(42, true)).map((r) => r._id))
+      .toEqual(Array.from({ length: count }, (_, i) => count - i));
+    expect(fetchMock).toHaveBeenCalledTimes(Math.floor(count / 50) + 1);
+    for (const [req] of fetchMock.mock.calls) {
+      expect(new URL(req.url).searchParams.get('sort')).toBe('-sort');
+    }
+  });
+
+  it('reads back positional updates in the same direction as the manual view', async () => {
+    const items = [7, 2, 9].map((_id, sort) => ({ _id, sort }));
+    fetchMock.mockImplementation(async (req: Request) => {
+      if (req.method === 'PUT') {
+        const id = Number(new URL(req.url).pathname.split('/').pop());
+        const { order } = await req.clone().json();
+        const [moved] = items.splice(items.findIndex((item) => item._id === id), 1);
+        items.splice(order, 0, moved);
+        items.forEach((item, index) => { item.sort = index; });
+        return jsonResponse({ result: true, item: moved });
+      }
+      expect(new URL(req.url).searchParams.get('sort')).toBe('-sort');
+      return jsonResponse({ result: true, items: [...items].sort((a, b) => a.sort - b.sort) });
+    });
+    await updateRaindrop(9, { order: 0 });
+    expect((await getAllRaindropsInCollection(42, true)).map((r) => r._id)).toEqual([9, 7, 2]);
+    await updateRaindrop(9, { order: 2 });
+    expect((await getAllRaindropsInCollection(42, true)).map((r) => r._id)).toEqual([7, 2, 9]);
+  });
+
+  it('sends an order-only update, including index zero', async () => {
+    let body: unknown;
+    fetchMock.mockImplementation(async (req: Request) => {
+      body = await req.clone().json();
+      expect(req.method).toBe('PUT');
+      expect(req.url).toBe('https://api.raindrop.io/rest/v1/raindrop/7');
+      return jsonResponse({ result: true, item: { _id: 7 } });
+    });
+    await updateRaindrop(7, { order: 0 });
+    expect(body).toEqual({ order: 0 });
+  });
+});
+
 describe('updateCollection (request shape via ky)', () => {
+  it.each([0, 2])('PUTs positional order %s with the existing parentId', async (order) => {
+    let body: unknown;
+    fetchMock.mockImplementation(async (req: Request) => {
+      body = await req.clone().json();
+      expect(req.method).toBe('PUT');
+      expect(req.url).toBe('https://api.raindrop.io/rest/v1/collection/5');
+      return jsonResponse({ result: true, item: { _id: 5, parent: { $id: 42 }, sort: order } });
+    });
+    const result = await updateCollection(5, { parentId: 42, order });
+    expect(body).toEqual({ parentId: 42, order });
+    expect(result.sort).toBe(order);
+  });
+
   it('PUTs the title to /collection/{id} with auth header and returns the item', async () => {
     // ky cancels the request body in a finally block after the response is
     // returned, so we clone the request inside the mock to capture the body
