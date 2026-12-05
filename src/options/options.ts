@@ -636,6 +636,8 @@ async function updateSettingsAction(updates: Partial<SyncSettings>): Promise<voi
     }
   } catch (error) {
     console.error('Failed to update settings:', error);
+    // Restore the last known toggle state even if the settings reload fails.
+    refreshControlGating();
     showToast('Failed to save settings', true);
   } finally {
     await loadSettings();
@@ -675,6 +677,7 @@ function setupEventListeners(): void {
       showConnectedState(user.fullName);
 
       // Load data now that we're connected
+      await loadSettings();
       await loadFirefoxFolders();
       await loadRaindropCollections();
       await loadMappings();
