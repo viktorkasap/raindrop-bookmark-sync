@@ -27,6 +27,7 @@ const raindropCollectionSelect = document.getElementById('raindrop-collection') 
 const addMappingBtn = document.getElementById('add-mapping-btn') as HTMLButtonElement;
 const mappingsList = document.getElementById('mappings-list')!;
 const enableSyncToggle = document.getElementById('enable-sync') as HTMLInputElement;
+const syncOrderToggle = document.getElementById('sync-order') as HTMLInputElement;
 const syncIntervalSelect = document.getElementById('sync-interval') as HTMLSelectElement;
 const debugModeToggle = document.getElementById('debug-mode') as HTMLInputElement;
 const statTotal = document.getElementById('stat-total')!;
@@ -298,6 +299,7 @@ function showDisconnectedState(): void {
   currentMappings = [];
   enableSyncToggle.checked = false;
   syncIntervalSelect.value = DEFAULT_SYNC_SETTINGS.syncInterval.toString();
+  syncOrderToggle.checked = false;
   renderMappings();
 }
 
@@ -311,6 +313,7 @@ async function loadSettings(): Promise<void> {
       enableSyncToggle.checked = settings.enabled;
       syncIntervalSelect.value = settings.syncInterval.toString();
       debugModeToggle.checked = settings.debugMode;
+      syncOrderToggle.checked = settings.syncOrder === true;
       // Re-gate: a settings-only live reload must not leave the toggle "on"
       // (or enabled) when there are no mappings to sync (task 012).
       refreshControlGating();
@@ -591,7 +594,7 @@ async function addMapping(): Promise<void> {
     const syncResult = syncResponse.data as InitialSyncResult;
 
     if (syncResult.errors && syncResult.errors.length > 0) {
-      showToast(`Mapping added, but some bookmarks failed to sync: ${syncResult.errors.join('; ')}`, true);
+      showToast(`Mapping added, but sync did not fully complete: ${syncResult.errors.join('; ')}`, true);
     } else {
       showToast(`Mapping added — folders: ${syncResult.foldersSynced}, matched: ${syncResult.matched}, ↑Raindrop: ${syncResult.createdInRaindrop}, ↓Browser: ${syncResult.createdInFirefox}`);
     }
@@ -705,6 +708,17 @@ function setupEventListeners(): void {
   enableSyncToggle.addEventListener('change', () => {
     updateSettingsAction({ enabled: enableSyncToggle.checked });
   });
+
+  syncOrderToggle.addEventListener('change', async () => {
+    syncOrderToggle.disabled = true;
+    try {
+      await updateSettingsAction({ syncOrder: syncOrderToggle.checked });
+      await loadSettings();
+    } finally {
+      syncOrderToggle.disabled = false;
+    }
+  });
+  syncOrderToggle.disabled = false;
 
   syncIntervalSelect.addEventListener('change', () => {
     updateSettingsAction({ syncInterval: parseInt(syncIntervalSelect.value, 10) });
