@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "chrome-ext": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest",
+        "--categoryExtensions",
+        "--ignore-default-chrome-arg=--disable-extensions",
+        "--chrome-arg=--load-extension=${CLAUDE_PROJECT_DIR:-.}/dist/chrome"
+      ]
+    },
+    "firefox-devtools": {
+      "command": "npx",
+      "args": ["-y", "@mozilla/firefox-devtools-mcp@latest", "--enable-script", "--enable-privileged-context"],
+      "env": {
+        "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"
+      }
+    }
+  }
+}

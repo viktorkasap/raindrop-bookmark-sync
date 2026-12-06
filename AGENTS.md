@@ -10,11 +10,21 @@ Integration-branch model (simplified git-flow):
 
 Per-task flow: `git switch develop` → `git switch -c feature/NNN-name` → work → merge into `develop` → test in browser → (when `develop` is stable) squash-merge `develop` into `main`. Never commit directly to `main`. Commit/push only when the user asks.
 
+## Development flow
+
+All development work in this project goes through Matt Pocock's skills. Skills live in `.agents/skills/`, where Codex and other agents read them; `.claude/skills` is a symlink to that folder, so Claude Code sees the same set. Install and update them with the skills.sh CLI (`npx skills@latest update`); `skills-lock.json` records the installed versions. Call skills by their plain names (`ask-matt`, `tdd`, …), with no plugin prefix.
+
+- Before choosing a step, read `.agents/skills/ask-matt/SKILL.md`: it is the map of the flows and says which skill fits the situation. Before stating what a skill does or skipping a step, read that skill's `SKILL.md`.
+- Follow the chosen skill as written. Do not add, drop, or reorder steps on your own; when a skill leaves a choice open, ask the user.
+- Unit tests are written test-first with the `tdd` skill. Before writing or editing any `*.test.ts`, read the project skill `writing-tests` (Vitest specifics, mocking `webextension-polyfill`/`raindropApi` at the boundary, this repo's bug classes). Never hit the network in a unit test.
+
 ## What this is
 
 A WebExtension that does two-way bookmark sync between the browser (Firefox MV2 / Chrome MV3) and [Raindrop.io](https://raindrop.io). TypeScript, bundled with webpack; Vitest tests live in `src/**/*.test.ts`. Cross-browser support is achieved with `webextension-polyfill` — browser API users import `browser` from it (never `chrome.*`).
 
 ## Commands
+
+Use Node.js 22: it is pinned in `.nvmrc`, which CI reads, and `package.json` `engines` requires `>=22`.
 
 ```bash
 npm install                  # Install dependencies
@@ -23,10 +33,14 @@ npm run build:firefox        # Production build → dist/firefox (also build:chr
 npm run start:firefox        # Launch browser with the built extension via web-ext
 npm run lint                 # web-ext lint against dist/firefox (build first)
 npm test                     # Run Vitest tests once (also test:watch)
+npm run typecheck            # Typecheck with tsc --noEmit
+npm run check                # All CI checks: typecheck, tests, both builds, lint
 npm run package:all          # Build + package both browsers for store submission
 ```
 
-Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment). There is no standalone `tsc` typecheck script — type errors surface through `ts-loader` during a webpack build. After changing code, run `npm run build:firefox` (or `:chrome`) to verify it compiles. `lint` requires `dist/firefox` to already exist.
+Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment). `npm run typecheck` runs `tsc --noEmit`; webpack builds also surface type errors through `ts-loader`. After changing code, run `npm run build:firefox` (or `:chrome`) to verify it compiles. `npm run check` runs the same checks in the same order as CI (`.github/workflows/ci.yml` calls it). `lint` requires `dist/firefox` to already exist.
+
+`npm install` sets up a Husky pre-commit hook (`.husky/pre-commit`, through the `prepare` script). On each commit it runs lint-staged, which applies Prettier (`.prettierrc`) to the staged files only (`.lintstagedrc`), then `npm run typecheck` and `npm run test`.
 
 To load manually: Firefox → `about:debugging` → Load Temporary Add-on → `dist/firefox/manifest.json`; Chrome → `chrome://extensions` → Load unpacked → `dist/chrome/`.
 
@@ -62,6 +76,8 @@ Sync writes bookmarks, which fire bookmark events, which would trigger more reco
 ### State model
 
 `BookmarkLink` (in storage) is the join record tying a `firefoxId` ↔ a `raindropId`, with the last-synced `contentHash` and `mappingId`. Sync is fundamentally "reconcile browser bookmarks, raindrops, and the link table." A `FolderMapping` pairs one browser folder with one Raindrop collection. **Raindrop.io is the source of truth** on conflict.
+
+Deleting a bookmark or folder on either side deletes it on the other side, a folder together with its contents. Removing a mapping (`removeFolderMapping`, which also drops its child mappings and their links) only stops syncing; it deletes no bookmarks or raindrops. Disconnect (`resetLocalState`) clears the extension's whole `storage.local`; browser folders and Raindrop collections stay. Several browsers sync with each other only through Raindrop: each keeps its own mappings and links, and they share data by mapping a folder to the same collection `_id`.
 
 `storage.ts` wraps `browser.storage.local`; its `StorageLock` (using `async-mutex`'s `runExclusive`) serializes bookmark-link mutations and `resetLocalState()`, not every storage write. Use its exported helpers for extension-owned settings, mappings, links, stats, errors, and tokens. `syncManager.ts` accesses `storage.local` directly for the transient `reconcile_lock`. Keys/types/defaults are in `src/types/storage.ts`.
 

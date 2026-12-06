@@ -97,7 +97,7 @@ listed separately in Current Mappings.
 
 - **Deletes are two-way and cascade.** Deleting a folder or collection on
   either side removes its counterpart and all descendants (raindrops go to
-  Raindrop's Trash, recoverable). To stop syncing a folder tree *without*
+  Raindrop's Trash, recoverable). To stop syncing a folder tree _without_
   deleting anything, use **Remove** on its mapping — that only disables sync.
 - **Renames are two-way.** Rename a mapped folder in the browser and its
   collection is renamed to match; rename the collection in Raindrop and the
@@ -135,7 +135,8 @@ See [Privacy Policy](PRIVACY_POLICY.md) for details.
 ## Support
 
 If you encounter issues or have questions:
-- [Open an issue](https://github.com/victorkasap/raindrop-bookmark-sync/issues)
+
+- [Open an issue](https://github.com/viktorkasap/raindrop-bookmark-sync/issues)
 
 ## License
 
