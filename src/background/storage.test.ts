@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { STORAGE_KEYS, BookmarkLink } from '../types/storage';
+import { DEFAULT_SYNC_SETTINGS, STORAGE_KEYS, BookmarkLink } from '../types/storage';
 
 // ---- Boundary mock: webextension-polyfill storage.local backed by a real object ----
 
@@ -35,6 +35,8 @@ import {
   setSyncErrors,
   addBookmarkLink,
   getBookmarkLinks,
+  getSettings,
+  updateSettings,
 } from './storage';
 
 beforeEach(() => {
@@ -118,6 +120,27 @@ describe('disableAutoSyncIfNoMappings (no mappings => no sync)', () => {
 
     expect(disabled).toBe(false);
     expect((store[STORAGE_KEYS.SYNC_SETTINGS] as { enabled: boolean }).enabled).toBe(false);
+  });
+});
+
+describe('order sync settings', () => {
+  it.each([
+    { connected: false, mappings: [{ id: 'm1' }] },
+    { connected: true, mappings: [] },
+  ])('should reject enablement when a connection or mapping is missing (%j)', async ({ connected, mappings }) => {
+    if (connected) store[STORAGE_KEYS.API_TOKEN] = { testToken: 'fixture-token' };
+    store[STORAGE_KEYS.FOLDER_MAPPINGS] = mappings;
+
+    await expect(updateSettings({ syncOrder: true })).rejects.toThrow('before enabling order sync');
+    expect((await getSettings()).syncOrder).toBe(false);
+  });
+
+  it('should disable order sync when the last mapping disappears', async () => {
+    store[STORAGE_KEYS.SYNC_SETTINGS] = { ...DEFAULT_SYNC_SETTINGS, syncOrder: true };
+
+    expect(await disableAutoSyncIfNoMappings()).toBe(false);
+
+    expect(await getSettings()).toMatchObject({ syncOrder: false, syncOrderGeneration: 1 });
   });
 });
 

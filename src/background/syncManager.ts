@@ -9,6 +9,8 @@ import {
   getFolderMappings,
   addFolderMapping,
   updateFolderMapping,
+  updateFolderOrderState,
+  isOrderSyncCurrent,
   removeFolderMapping,
   getBookmarkLinks,
   saveBookmarkLinks,
@@ -42,7 +44,6 @@ import {
   titleForBrowser,
   titleForRaindrop,
   normalizeUrl,
-  urlsMatch,
   isValidSyncUrl,
 } from '../utils/hash';
 import { isBookmarkNode, isFolderNode } from '../utils/bookmarkNode';
@@ -51,6 +52,7 @@ import {
   decideBookmarkAction,
   decideRenameAction,
   decideOrder,
+  matchBookmarkPairs,
   sameOrder,
   orderInSlots,
   planOrderMoves,
@@ -299,19 +301,32 @@ export async function propagateRaindropCollectionDeletions(
 // restarts (same pattern the old queue used).
 const RECONCILE_LOCK_KEY = 'reconcile_lock';
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
+let reconcileRunning = false;
 
 async function acquireReconcileLock(): Promise<boolean> {
-  const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
-  const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
-  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
-  await browser.storage.local.set({
-    [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
-  });
-  return true;
+  if (reconcileRunning) return false;
+  reconcileRunning = true;
+  let acquired = false;
+  try {
+    const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
+    const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
+    if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+    await browser.storage.local.set({
+      [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
+    });
+    acquired = true;
+    return true;
+  } finally {
+    if (!acquired) reconcileRunning = false;
+  }
 }
 
 async function releaseReconcileLock(): Promise<void> {
-  await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+  try {
+    await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+  } finally {
+    reconcileRunning = false;
+  }
 }
 
 // One shape for every link the reconcile creates — keeps the BookmarkLink
@@ -348,15 +363,25 @@ export interface ReconcileResult {
   errors: string[];
 }
 
-async function syncMappingOrder(
-  mapping: FolderMapping,
-  key: 'bookmarkOrder' | 'folderOrder',
-  pairs: { browserId: string; raindropId: number }[],
-  browserBefore: string[],
-  raindropBefore: number[],
-  collections: Collection[],
-  refreshBookmarks: boolean
-): Promise<{ pushed: number; pulled: number }> {
+async function syncMappingOrder({
+  mapping,
+  key,
+  pairs,
+  browserBefore,
+  raindropBefore,
+  collections,
+  refreshBookmarks,
+  generation,
+}: {
+  mapping: FolderMapping;
+  key: 'bookmarkOrder' | 'folderOrder';
+  pairs: { browserId: string; raindropId: number; movedIntoMapping: boolean }[];
+  browserBefore: string[];
+  raindropBefore: number[];
+  collections: Collection[];
+  refreshBookmarks: boolean;
+  generation: number;
+}): Promise<{ pushed: number; pulled: number }> {
   const folderChildren = key === 'folderOrder'
     ? await browser.bookmarks.getChildren(mapping.firefoxFolderId) : undefined;
   const childCollections = getChildCollectionsOf(mapping.raindropCollectionId, collections)
@@ -366,17 +391,22 @@ async function syncMappingOrder(
     pairs = pairs.filter((p) => folderChildren.some((n) => n.id === p.browserId)
       && childCollections.some((c) => c._id === p.raindropId));
   }
-  const state = mapping[key];
+  const stored = mapping[key];
+  const state = {
+    baseline: stored?.baseline,
+    pending: (stored?.pending?.generation ?? 0) === generation ? stored?.pending : undefined,
+  };
   const members = pairs.map((p) => p.raindropId);
   const byBrowser = new Map(pairs.map((p) => [p.browserId, p.raindropId]));
   const byRaindrop = new Map(pairs.map((p) => [p.raindropId, p.browserId]));
+  const movedIntoMapping = new Set(pairs.filter((p) => p.movedIntoMapping).map((p) => p.raindropId));
   const target = decideOrder(state,
     browserBefore.filter((id) => byBrowser.has(id)).map((id) => byBrowser.get(id)!),
-    raindropBefore, members);
+    raindropBefore, members, movedIntoMapping);
   let pushed = 0;
   let pulled = 0;
 
-  if (members.length > 1 || state?.pending) {
+  if (members.length > 1 || state.pending || refreshBookmarks) {
     const children = folderChildren ?? await browser.bookmarks.getChildren(mapping.firefoxFolderId);
     const childIds = children.map((node) => node.id);
     let currentRemoteIds = raindropBefore;
@@ -386,14 +416,16 @@ async function syncMappingOrder(
       const updated = await getAllRaindropsInCollection(mapping.raindropCollectionId, true);
       currentRemoteIds = updated.map((item) => item._id);
     }
-    if (pairs.some((p) => !childIds.includes(p.browserId) || !currentRemoteIds.includes(p.raindropId))) {
+    const currentBrowserIds = new Set(childIds);
+    const currentRaindropIds = new Set(currentRemoteIds);
+    if (pairs.some((p) => !currentBrowserIds.has(p.browserId) || !currentRaindropIds.has(p.raindropId))) {
       throw new Error('Order members changed during sync; sorting skipped for this pass');
     }
 
     const browserTarget = target.map((id) => byRaindrop.get(id)!);
-    const browserLayout = orderInSlots(childIds, browserTarget, state?.pending?.browserOrder);
+    const browserLayout = orderInSlots(childIds, browserTarget, state.pending?.browserOrder);
     const browserMoves = planOrderMoves(childIds, browserTarget, browserLayout);
-    const remoteTarget = orderInSlots(currentRemoteIds, target, state?.pending?.raindropOrder);
+    const remoteTarget = orderInSlots(currentRemoteIds, target, state.pending?.raindropOrder);
     const remoteChanged = !sameOrder(currentRemoteIds, remoteTarget);
     if (key === 'bookmarkOrder' && remoteChanged && !refreshBookmarks) {
       // Check the reused snapshot before overwriting the remote manual order.
@@ -403,13 +435,15 @@ async function syncMappingOrder(
       }
     }
     if (browserMoves.length || remoteChanged) {
-      await updateFolderMapping(mapping.id, { [key]: {
-        baseline: state?.baseline,
-        pending: { order: target, browserOrder: browserLayout, raindropOrder: remoteTarget },
-      } });
+      const saved = await updateFolderOrderState(mapping.id, key, {
+        baseline: state.baseline,
+        pending: { order: target, browserOrder: browserLayout, raindropOrder: remoteTarget, generation },
+      }, generation);
+      if (!saved) return { pushed, pulled };
 
       if (remoteChanged) {
         for (const move of planOrderMoves(currentRemoteIds, target, remoteTarget)) {
+          if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
           if (key === 'bookmarkOrder') {
             await updateRaindrop(move.id, { order: move.index });
           } else {
@@ -422,6 +456,7 @@ async function syncMappingOrder(
 
       const isFirefox = typeof browser.runtime.getBrowserInfo === 'function';
       for (const move of browserMoves) {
+        if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
         const oldIndex = childIds.indexOf(move.id);
         // Chrome counts the insertion position before removing the node; Firefox counts after.
         const index = !isFirefox && move.index > oldIndex ? move.index + 1 : move.index;
@@ -431,6 +466,7 @@ async function syncMappingOrder(
         pulled++;
       }
 
+      if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
       const failedSides = [];
       if (browserMoves.length) {
         const verifiedChildren = await browser.bookmarks.getChildren(mapping.firefoxFolderId);
@@ -450,14 +486,14 @@ async function syncMappingOrder(
             .sort((a, b) => a.sort - b.sort);
         if (!sameOrder(verifiedRemote.map((r) => r._id), remoteTarget)) failedSides.push('Raindrop');
       }
-      if (failedSides.length) {
+      if (failedSides.length && await isOrderSyncCurrent(generation)) {
         throw new Error(`${failedSides.join(' and ')} order verification failed; saved target will be retried on the next sync`);
       }
     }
   }
 
-  if (state?.pending || !sameOrder(state?.baseline ?? [], target) || state?.baseline === undefined) {
-    await updateFolderMapping(mapping.id, { [key]: { baseline: target } });
+  if (stored?.pending || state.baseline === undefined || !sameOrder(state.baseline, target)) {
+    await updateFolderOrderState(mapping.id, key, { baseline: target }, generation);
   }
   return { pushed, pulled };
 }
@@ -466,7 +502,7 @@ async function syncMappingOrder(
 // AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
 // Manual "Sync Now" / "Full Resync" call this directly and must run
 // regardless (task 007).
-export async function reconcileAllMappings(): Promise<ReconcileResult> {
+export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promise<ReconcileResult> {
   const result: ReconcileResult = {
     pushed: 0,
     pulled: 0,
@@ -480,6 +516,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 
   if (!(await acquireReconcileLock())) {
     logger.debug('Reconcile already in progress (lock held), skipping');
+    if (rebuildLinks) result.errors.push('A sync is already running. Try Full Resync again after it finishes.');
     return result;
   }
 
@@ -495,7 +532,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 
   setSyncing(true);
   try {
-    const syncOrder = (await getSettings()).syncOrder === true;
+    const settings = await getSettings();
+    const syncOrder = settings.syncOrder === true;
+    const generation = settings.syncOrderGeneration ?? 0;
     // Structural passes first — identical order to the old push/pull preamble.
     await propagateBrowserFolderDeletions();
     if ((await getFolderMappings()).length === 0) {
@@ -508,14 +547,15 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 
     const collectionsBefore = syncOrder ? collectionsCache.slice() : [];
     const folderChildrenBefore = new Map<string, Bookmarks.BookmarkTreeNode[]>();
-    const failedOrderMappings = new Set<string>();
+    const failedFolderTrees = new Set<string>();
+    const uncertainBookmarkMappings = new Set<string>();
     const changedRaindropCollections = new Set<number>();
 
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
       try {
         await reconcileFolderTree(root, collectionsCache, 0, syncOrder ? folderChildrenBefore : undefined);
       } catch (error) {
-        failedOrderMappings.add(root.id);
+        failedFolderTrees.add(root.id);
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
         recordError('folder', msg);
         logger.error(msg);
@@ -571,7 +611,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     }
 
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
-    const allLinks = await getBookmarkLinks();
+    const storedLinks = await getBookmarkLinks();
+    const allLinks = rebuildLinks ? [] : storedLinks;
+    const previousLinks = rebuildLinks ? new Map(storedLinks.map((link) => [link.firefoxId, link])) : undefined;
     for (const link of allLinks) {
       if (!mappingById.has(link.mappingId) || unavailable.has(link.mappingId)) continue;
       const bLoc = browserLoc.get(link.firefoxId);
@@ -699,15 +741,22 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             break;
         }
       } catch (error) {
-        failedOrderMappings.add(link.mappingId);
-        if (bLoc) failedOrderMappings.add(bLoc.mappingId);
-        if (rLoc) failedOrderMappings.add(rLoc.mappingId);
+        // A content-only failure leaves both ordering IDs in place. Re-read
+        // only collections whose membership might have changed.
+        if (browserSnap?.mappingId !== base.mappingId || raindropSnap?.mappingId !== base.mappingId) {
+          uncertainBookmarkMappings.add(link.mappingId);
+          if (bLoc) uncertainBookmarkMappings.add(bLoc.mappingId);
+          if (rLoc) uncertainBookmarkMappings.add(rLoc.mappingId);
+        }
         recordError('sync', `Reconcile failed for "${link.title}": ${error}`);
       }
     }
 
     // ---- Phases 2+3: no baseline → union/merge, never delete ----
-    const linksAfter = await getBookmarkLinks();
+    // Keep the previous links until a Full Resync has rebuilt the link table.
+    // An unreadable mapping retains its old links for the next attempt.
+    const rebuiltLinks = rebuildLinks ? storedLinks.filter((link) => unavailable.has(link.mappingId)) : undefined;
+    const linksAfter = rebuiltLinks ?? await getBookmarkLinks();
     const linkedFirefoxIds = new Set(linksAfter.map((l) => l.firefoxId));
     const linkedRaindropIds = new Set(linksAfter.map((l) => l.raindropId));
     const linkedUrls = new Set(linksAfter.map((l) => normalizeUrl(l.url)));
@@ -722,20 +771,30 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       linkedUrls.add(normalizeUrl(l.url));
     }
 
+    const recordLink = async (link: BookmarkLink): Promise<void> => {
+      if (rebuiltLinks) rebuiltLinks.push(link);
+      else await addBookmarkLink(link);
+      linkedFirefoxIds.add(link.firefoxId);
+      linkedRaindropIds.add(link.raindropId);
+      linkedUrls.add(normalizeUrl(link.url));
+    };
+
     for (const m of allMappings) {
       if (unavailable.has(m.id)) continue;
 
-      const unlinkedDropByUrl = new Map<string, Raindrop>();
-      for (const r of raindropsByMapping.get(m.id) ?? []) {
-        if (!linkedRaindropIds.has(r._id)) unlinkedDropByUrl.set(normalizeUrl(r.link), r);
-      }
+      const raindropCandidates = (raindropsByMapping.get(m.id) ?? [])
+        .filter((raindrop) => !linkedRaindropIds.has(raindrop._id));
+      const browserCandidates = (browserByMapping.get(m.id) ?? [])
+        .filter((node): node is Bookmarks.BookmarkTreeNode & { url: string } =>
+          !!node.url && isValidSyncUrl(node.url) && !linkedFirefoxIds.has(node.id)
+        );
+      const matches = matchBookmarkPairs(browserCandidates, raindropCandidates, previousLinks);
+      const matchedRaindropIds = new Set(Array.from(matches.values(), (raindrop) => raindrop._id));
 
-      // Phase 2: browser-only bookmarks → adopt by URL, else create in Raindrop.
-      const toCreate: Bookmarks.BookmarkTreeNode[] = [];
-      for (const node of browserByMapping.get(m.id) ?? []) {
-        if (!node.url || !isValidSyncUrl(node.url) || linkedFirefoxIds.has(node.id)) continue;
-        const normalized = normalizeUrl(node.url);
-        const match = unlinkedDropByUrl.get(normalized);
+      // Phase 2: adopt resolved pairs, then create remaining browser bookmarks.
+      const toCreate: typeof browserCandidates = [];
+      for (const node of browserCandidates) {
+        const match = matches.get(node.id);
         if (match) {
           // Same URL on both sides → adopt: link them; Raindrop wins content.
           try {
@@ -748,7 +807,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
                 url: match.link,
               });
             }
-            await addBookmarkLink(
+            await recordLink(
               buildLink(
                 node.id,
                 match._id,
@@ -758,12 +817,10 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
                 m.id
               )
             );
-            unlinkedDropByUrl.delete(normalized);
-            linkedRaindropIds.add(match._id);
-            linkedUrls.add(normalized);
             result.adopted++;
           } catch (error) {
-            failedOrderMappings.add(m.id);
+            const previous = previousLinks?.get(node.id);
+            if (previous?.raindropId === match._id) await recordLink(previous);
             // One bad adoption must not abort the rest of the pass.
             recordError('sync', `Failed to adopt "${node.title}": ${error}`);
           }
@@ -775,21 +832,17 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         try {
           const created = await createRaindrops(
             toCreate.map((b) => ({
-              link: b.url!,
-              title: titleForRaindrop(b.url!, b.title),
+              link: b.url,
+              title: titleForRaindrop(b.url, b.title),
               collection: { $id: m.raindropCollectionId },
             }))
           );
           changedRaindropCollections.add(m.raindropCollectionId);
-          // Splice-match back by URL — never link the same bookmark twice.
-          const remaining = [...toCreate];
-          for (const createdDrop of created) {
-            const idx = remaining.findIndex(
-              (b) => b.url && urlsMatch(b.url, createdDrop.link)
-            );
-            if (idx === -1) continue;
-            const [node] = remaining.splice(idx, 1);
-            await addBookmarkLink(
+          const createdMatches = matchBookmarkPairs(toCreate, created);
+          for (const node of toCreate) {
+            const createdDrop = createdMatches.get(node.id);
+            if (!createdDrop || linkedRaindropIds.has(createdDrop._id)) continue;
+            await recordLink(
               buildLink(
                 node.id,
                 createdDrop._id,
@@ -799,18 +852,19 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
                 m.id
               )
             );
-            linkedUrls.add(normalizeUrl(createdDrop.link));
             result.createdInRaindrop++;
           }
         } catch (error) {
-          failedOrderMappings.add(m.id);
+          uncertainBookmarkMappings.add(m.id);
           recordError('create', `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
         }
       }
 
       // Phase 3: raindrop-only → create in browser (URL-dedup loop-killer kept).
-      for (const r of unlinkedDropByUrl.values()) {
-        const normalized = normalizeUrl(r.link);
+      const unpairedByUrl = new Map(raindropCandidates
+        .filter((raindrop) => !matchedRaindropIds.has(raindrop._id) && !linkedRaindropIds.has(raindrop._id))
+        .map((raindrop) => [normalizeUrl(raindrop.link), raindrop]));
+      for (const [normalized, r] of unpairedByUrl) {
         if (linkedUrls.has(normalized)) {
           logger.debug(`Raindrop ${r._id} URL already linked, skipping duplicate`);
           continue;
@@ -821,7 +875,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             title: r.title,
             url: r.link,
           });
-          await addBookmarkLink(
+          await recordLink(
             buildLink(
               created.id,
               r._id,
@@ -831,10 +885,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
               m.id
             )
           );
-          linkedUrls.add(normalized);
           result.createdInBrowser++;
         } catch (error) {
-          failedOrderMappings.add(m.id);
+          uncertainBookmarkMappings.add(m.id);
           recordError('create', `Failed to create bookmark for "${r.title}": ${error}`);
         }
       }
@@ -842,12 +895,15 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       await updateFolderMapping(m.id, { lastSync: Date.now() });
     }
 
-    if (syncOrder) {
+    if (rebuiltLinks) await saveBookmarkLinks(rebuiltLinks);
+
+    if (syncOrder && await isOrderSyncCurrent(generation)) {
       // Membership is settled before sorting; direction still uses pre-write snapshots.
       const finalLinks = await getBookmarkLinks();
+      const previousMappingByRaindrop = new Map(storedLinks.map((link) => [link.raindropId, link.mappingId]));
       for (const m of allMappings) {
         let ancestor: FolderMapping | undefined = m;
-        while (ancestor && !failedOrderMappings.has(ancestor.id)) {
+        while (ancestor && !failedFolderTrees.has(ancestor.id)) {
           ancestor = ancestor.parentMappingId ? mappingById.get(ancestor.parentMappingId) : undefined;
         }
         if (ancestor || unavailable.has(m.id)) continue;
@@ -855,15 +911,30 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         const folders = allMappings.filter((child) => child.depth > 0 && child.id !== m.id);
         for (const key of ['bookmarkOrder', 'folderOrder'] as const) {
           try {
-            const sorted = await syncMappingOrder(m, key,
-              key === 'bookmarkOrder'
-                ? bookmarks.map((l) => ({ browserId: l.firefoxId, raindropId: l.raindropId }))
-                : folders.map((f) => ({ browserId: f.firefoxFolderId, raindropId: f.raindropCollectionId })),
-              (key === 'bookmarkOrder' ? browserByMapping.get(m.id) : folderChildrenBefore.get(m.id))?.map((n) => n.id) ?? [],
-              key === 'bookmarkOrder'
+            const sorted = await syncMappingOrder({
+              mapping: m,
+              key,
+              pairs: key === 'bookmarkOrder'
+                ? bookmarks.map((link) => ({
+                    browserId: link.firefoxId,
+                    raindropId: link.raindropId,
+                    movedIntoMapping: (previousMappingByRaindrop.get(link.raindropId) ?? m.id) !== m.id,
+                  }))
+                : folders.map((folder) => ({
+                    browserId: folder.firefoxFolderId,
+                    raindropId: folder.raindropCollectionId,
+                    movedIntoMapping: folder.parentMappingId !== m.id,
+                  })),
+              browserBefore: (key === 'bookmarkOrder' ? browserByMapping.get(m.id) : folderChildrenBefore.get(m.id))?.map((n) => n.id) ?? [],
+              raindropBefore: key === 'bookmarkOrder'
                 ? (raindropsByMapping.get(m.id) ?? []).map((r) => r._id)
                 : getChildCollectionsOf(m.raindropCollectionId, collectionsBefore).sort((a, b) => a.sort - b.sort).map((c) => c._id),
-              collectionsCache, changedRaindropCollections.has(m.raindropCollectionId));
+              collections: collectionsCache,
+              refreshBookmarks: key === 'bookmarkOrder' && (
+                changedRaindropCollections.has(m.raindropCollectionId) || uncertainBookmarkMappings.has(m.id)
+              ),
+              generation,
+            });
             result.pushed += sorted.pushed;
             result.pulled += sorted.pulled;
           } catch (error) {
@@ -1159,15 +1230,10 @@ export async function performFullResync(): Promise<{
     return { success: true, results: [], errors: ['No mappings configured'] };
   }
 
-  // Clear existing links
-  await saveBookmarkLinks([]);
-
-  // One global pass (task 014): with the link table cleared there is no
-  // baseline, so the engine unions every mapping (never deletes) and rebuilds
-  // all links. Looping performInitialSync per mapping would run the same
-  // global reconcile N times, attributing everything to the first mapping.
+  // Rebuild through the global union pass, using the previous links only to
+  // identify valid pairs. Acquire the reconcile lock before touching links.
   try {
-    const r = await reconcileAllMappings();
+    const r = await reconcileAllMappings({ rebuildLinks: true });
     results.push({
       matched: r.adopted,
       createdInRaindrop: r.createdInRaindrop,

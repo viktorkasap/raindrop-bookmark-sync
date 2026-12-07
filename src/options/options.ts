@@ -43,6 +43,8 @@ let isConnected = false;
 let firefoxFolders: Bookmarks.BookmarkTreeNode[] = [];
 let raindropCollections: Collection[] = [];
 let currentMappings: FolderMapping[] = [];
+let syncOrderEnabled = DEFAULT_SYNC_SETTINGS.syncOrder === true;
+let savingSyncOrder = false;
 
 // Initialize
 async function initialize(): Promise<void> {
@@ -50,6 +52,10 @@ async function initialize(): Promise<void> {
   versionEl.textContent = manifest.version;
 
   await checkConnection();
+  // Listen before reading settings so changes during slow picker loads aren't lost.
+  setupEventListeners();
+  setupLiveRefresh();
+
   await loadSettings();
   await loadStats();
   await loadSyncErrors();
@@ -62,9 +68,6 @@ async function initialize(): Promise<void> {
     await loadFirefoxFolders();
     await loadRaindropCollections();
   }
-
-  setupEventListeners();
-  setupLiveRefresh();
 }
 
 // Keep the page in sync with external state changes so it never goes stale
@@ -186,6 +189,8 @@ function refreshControlGating(): void {
   addMappingBtn.disabled = !canManage;
 
   enableSyncToggle.disabled = !canSync;
+  syncOrderToggle.disabled = !canSync || savingSyncOrder;
+  if (!savingSyncOrder || !canSync) syncOrderToggle.checked = canSync && syncOrderEnabled;
   syncIntervalSelect.disabled = !canSync;
   syncNowBtn.disabled = !canSync;
   fullResyncBtn.disabled = !canSync;
@@ -299,7 +304,7 @@ function showDisconnectedState(): void {
   currentMappings = [];
   enableSyncToggle.checked = false;
   syncIntervalSelect.value = DEFAULT_SYNC_SETTINGS.syncInterval.toString();
-  syncOrderToggle.checked = false;
+  syncOrderEnabled = DEFAULT_SYNC_SETTINGS.syncOrder === true;
   renderMappings();
 }
 
@@ -313,7 +318,7 @@ async function loadSettings(): Promise<void> {
       enableSyncToggle.checked = settings.enabled;
       syncIntervalSelect.value = settings.syncInterval.toString();
       debugModeToggle.checked = settings.debugMode;
-      syncOrderToggle.checked = settings.syncOrder === true;
+      syncOrderEnabled = settings.syncOrder === true;
       // Re-gate: a settings-only live reload must not leave the toggle "on"
       // (or enabled) when there are no mappings to sync (task 012).
       refreshControlGating();
@@ -633,10 +638,17 @@ async function removeMapping(mappingId: string): Promise<void> {
 // Update settings
 async function updateSettingsAction(updates: Partial<SyncSettings>): Promise<void> {
   try {
-    await sendMessage('updateSettings', updates);
+    const response = await sendMessage('updateSettings', updates);
+    if (!response.success) {
+      throw new Error(response.error || 'Failed to save settings');
+    }
   } catch (error) {
     console.error('Failed to update settings:', error);
+    // Restore the last known toggle state even if the settings reload fails.
+    refreshControlGating();
     showToast('Failed to save settings', true);
+  } finally {
+    await loadSettings();
   }
 }
 
@@ -673,6 +685,7 @@ function setupEventListeners(): void {
       showConnectedState(user.fullName);
 
       // Load data now that we're connected
+      await loadSettings();
       await loadFirefoxFolders();
       await loadRaindropCollections();
       await loadMappings();
@@ -710,15 +723,16 @@ function setupEventListeners(): void {
   });
 
   syncOrderToggle.addEventListener('change', async () => {
-    syncOrderToggle.disabled = true;
+    if (syncOrderToggle.disabled) return;
+    savingSyncOrder = true;
+    refreshControlGating();
     try {
       await updateSettingsAction({ syncOrder: syncOrderToggle.checked });
-      await loadSettings();
     } finally {
-      syncOrderToggle.disabled = false;
+      savingSyncOrder = false;
+      refreshControlGating();
     }
   });
-  syncOrderToggle.disabled = false;
 
   syncIntervalSelect.addEventListener('change', () => {
     updateSettingsAction({ syncInterval: parseInt(syncIntervalSelect.value, 10) });

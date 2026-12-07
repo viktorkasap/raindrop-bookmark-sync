@@ -10,6 +10,7 @@ export interface SyncSettings {
   lastFullSync: number; // timestamp
   debugMode: boolean;
   syncOrder?: boolean;
+  syncOrderGeneration?: number;
 }
 
 export interface FolderMapping {
@@ -31,6 +32,7 @@ export interface OrderState {
     order: number[];
     browserOrder: string[];
     raindropOrder: number[];
+    generation?: number; // older saved targets belong to generation zero
   }; // retain mixed-node slots across a partially completed reorder
 }
 

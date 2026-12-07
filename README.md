@@ -94,12 +94,14 @@ Turn on **Sync bookmark and folder order** in Settings to sync the order of
 bookmarks and sibling subfolders in both directions. The setting is off by
 default. The first order sync for each mapping uses the browser order and
 appends Raindrop-only items in their manual order.
-Afterwards, the side that changed wins; simultaneous changes use Raindrop's order.
+Afterwards, the side that reordered existing items wins. Simultaneous reorders
+use Raindrop's order. New items are included after deciding which order to use.
 Select **Manual** sorting in Raindrop to see the synchronized order.
 
 Bookmarks and folders sort separately, preserving their interleaved browser slots.
-Top-level mappings are not reordered. An interrupted reorder resumes its saved
-target on the next sync before establishing a new baseline.
+Top-level mappings are not reordered. While order sync stays enabled, an
+interrupted reorder resumes its saved target on the next sync. Turning order
+sync off invalidates the saved target.
 
 Folders moved to a different parent on only one side remain
 mapped for content sync but are excluded from sibling ordering; moving whole

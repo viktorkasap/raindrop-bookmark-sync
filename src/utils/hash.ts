@@ -49,9 +49,12 @@ export function titleForBrowser(
   return currentBrowserTitle.trim() === '' && onlyALink ? '' : raindropTitle;
 }
 
+export function normalizeBookmarkTitle(url: string, title: string): string {
+  return isPlaceholderTitle(url, title) ? '' : title.trim();
+}
+
 function contentKey(url: string, title: string): string {
-  const titlePart = isPlaceholderTitle(url, title) ? '' : title.trim();
-  return `${normalizeUrl(url)}|${titlePart}`;
+  return `${normalizeUrl(url)}|${normalizeBookmarkTitle(url, title)}`;
 }
 
 /**
