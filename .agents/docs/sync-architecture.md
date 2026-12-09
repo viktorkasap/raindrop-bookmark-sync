@@ -1,6 +1,6 @@
 # Sync architecture and state model
 
-How the sync engine in `src/background/` is organized: the reconcile flow, the state it keeps, and the storage and Raindrop API layers. Loop-prevention defenses and MV3 service-worker constraints are not here; they have their own guides, linked below.
+How the sync engine in `src/background/` is organized: the reconcile flow, the state it keeps, and the storage layer. Loop-prevention defenses, MV3 service-worker constraints and the Raindrop API client are not here; they have their own guides, linked below.
 
 ## Reconcile flow
 
@@ -9,9 +9,11 @@ Sync logic lives in `src/background/`, with shared pure helpers in `src/utils/`.
 Both directions flow through **one three-way reconcile** (`syncManager.ts:reconcileAllMappings`), with two automatic triggers in addition to manual sync:
 
 - **Real-time:** `bookmarkListeners.ts` listens to `bookmarks.onCreated/onRemoved/onChanged/onMoved`. Each handler runs cheap relevance guards and, if relevant, arms an 800 ms trailing-debounce timer (`scheduleReconcile`) that dynamically `import('./syncManager')` and calls `reconcileAllMappings()`. The trigger passes **no event payload to reconcile** — reconcile re-derives everything from the diff. A burst (bulk import, multi-drag) collapses into one pass.
-- **Periodic:** the `raindrop-sync-interval` alarm (configurable 1–60 min) calls the same `reconcileAllMappings()`, catching up either direction — including anything a real-time trigger missed (e.g. the MV3 SW died before the debounce fired).
+- **Periodic:** the `raindrop-sync-interval` alarm (configurable 1–60 min) calls the same `reconcileAllMappings()`, catching up either direction — including anything a real-time trigger missed (the MV3 case of a lost debounce timer: [mv3-service-worker.md](mv3-service-worker.md)).
 
 **`reconcileAllMappings` is the core.** For every `BookmarkLink` (the baseline) it compares the browser side and the Raindrop side against the last-synced `contentHash`/`mappingId` and derives a direction via the pure decision module `reconcile.ts` (`decideBookmarkAction`): push / pull / delete-in-raindrop / delete-in-browser / drop-link; both-changed → Raindrop wins. Bookmarks without a baseline enter union phases that create/adopt by URL rather than delete.
+
+A side missing from the snapshot means "deleted" to `decideBookmarkAction`, so before it runs reconcile marks a mapping **unavailable** when its collection is absent from the collections cache or its raindrop or browser-folder read throws, and skips every link whose own mapping, or whose found side's mapping, is unavailable for that pass.
 
 Folder structure is handled separately: deletion propagation runs before `reconcileFolderTree`, which mirrors nested folders/collections up to `MAX_SYNC_DEPTH`. `syncFolderWithChildren` is a wrapper around that tree walk. **Current limitation:** `decideRenameAction` is applied to mapped child collections during the walk, not to the root folder/collection pair itself.
 
@@ -27,13 +29,10 @@ Deleting a bookmark or folder on either side deletes it on the other side, a fol
 
 ## Storage
 
-`storage.ts` wraps `browser.storage.local`; its `StorageLock` (using `async-mutex`'s `runExclusive`) serializes bookmark-link mutations and `resetLocalState()`, not every storage write. Use its exported helpers for extension-owned settings, mappings, links, stats, errors, and tokens. `syncManager.ts` accesses `storage.local` directly for the transient `reconcile_lock`. Keys/types/defaults are in `src/types/storage.ts`.
-
-## Raindrop API client
-
-`raindropApi.ts` is the only file that talks to `api.raindrop.io`. HTTP goes through a module-level [`ky`](https://github.com/sindresorhus/ky) instance that handles 429 + `Retry-After`, 5xx exponential backoff and network-error retry (max 3, `Retry-After` capped at 120 s); a custom `RateLimiter` (120 req/min sliding window) runs as a `beforeRequest` hook. The token is fetched in `apiRequest` **before** the ky call (so a missing token fails fast rather than being retried), and 401 auto-clears the token. Auth is a Raindrop **Test Token** (not OAuth) stored in local storage. Use its bulk helpers (`createRaindrops`, `getAllRaindropsInCollection`) rather than looping single calls.
+`storage.ts` wraps `browser.storage.local`; its `StorageLock` (using `async-mutex`'s `runExclusive`) serializes bookmark-link mutations and `resetLocalState()`, not every storage write. Use its exported helpers for extension-owned settings, mappings, links, stats, errors, and tokens. The one exception is the transient `reconcile_lock`; how it is stored and its limits are in [mv3-service-worker.md](mv3-service-worker.md). Keys/types/defaults are in `src/types/storage.ts`.
 
 ## Related guides
 
 - Before changing anything that writes bookmarks or raindrops, the listeners, reconcile decisions or hashing: [loop-prevention.md](loop-prevention.md).
 - Before changing the background entry point, alarms, timers or `reconcile_lock`: [mv3-service-worker.md](mv3-service-worker.md).
+- Before changing or calling the Raindrop API client (`raindropApi.ts`): [raindrop-api.md](raindrop-api.md).

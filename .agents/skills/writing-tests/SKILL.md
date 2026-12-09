@@ -16,7 +16,7 @@ This file only adds what is specific to *this* repo.
 ## Mock at the boundary (don't hit the real world)
 - `vi.mock('webextension-polyfill', …)` to fake `browser.bookmarks` / `browser.storage`. The background code imports `browser` from this module.
 - `vi.mock('./raindropApi', …)` (path relative to the test file; `./storage` is mocked the same way) to return canned collections/raindrops — **never** call the real Raindrop API in a unit test.
-- Reconcile debounce (`RECONCILE_DEBOUNCE_MS`, 800 ms, in `bookmarkListeners.ts`): `vi.useFakeTimers()` + `vi.advanceTimersByTime(...)`.
+- Reconcile debounce (`RECONCILE_DEBOUNCE_MS` in `bookmarkListeners.ts`; how it triggers reconcile: "Reconcile flow" in [sync-architecture.md](../../docs/sync-architecture.md#reconcile-flow)): `vi.useFakeTimers()` + `vi.advanceTimersByTime(...)`.
 - `beforeEach(() => vi.clearAllMocks())`; no shared mutable state between tests.
 
 ## What to test in THIS repo (the bug-prone logic)

@@ -1,8 +1,8 @@
-Entry instructions for AI agents working with code in this repository. It holds only what every session needs before choosing its task, plus critical boundaries and links to task-specific guides; architecture detail and narrower constraints live in the guides under `.agents/docs/`.
+Entry instructions for AI agents working with code in this repository. It holds only what every session needs before choosing its task, plus critical boundaries and links to task-specific guides; architecture detail and narrower constraints live in the guides under `.agents/docs/`; test and review procedures and the skill configuration live under `docs/`.
 
 ## What this is
 
-A WebExtension that does two-way bookmark sync between the browser (Firefox MV2 / Chrome MV3) and [Raindrop.io](https://raindrop.io). TypeScript, bundled with webpack; Vitest tests live in `src/**/*.test.ts`. Cross-browser support is achieved with `webextension-polyfill` — browser API users import `browser` from it (never `chrome.*`).
+A WebExtension that does two-way bookmark sync between the browser (Firefox MV2 / Chrome MV3) and [Raindrop.io](https://raindrop.io). TypeScript, bundled with webpack; Vitest tests live in `src/**/*.test.ts`. Cross-browser support is achieved with `webextension-polyfill` (how to use it: "Conventions" below).
 
 ## Branching workflow
 
@@ -10,7 +10,7 @@ Integration-branch model (simplified git-flow):
 
 - `main` — release branch. Always stable. Only receives merges from `develop`, **squashed**, after the extension is tested in a browser. Store builds are cut from here.
 - `develop` — integration branch. Feature branches merge here (regular merge, history preserved) and are tested together.
-- `feature/NNN-name` — one per task, branched from `develop`, named after the task it implements. Merged into `develop`, then deleted.
+- `feature/NNN-name` — one per task, branched from `develop`, named after the task it implements (`NNN` is the task's number in the developer's own issue tracker). Merged into `develop`, then deleted.
 
 Per-task flow: `git switch develop` → `git switch -c feature/NNN-name` → work → merge into `develop` → test in browser → (when `develop` is stable) squash-merge `develop` into `main`. Never commit directly to `main`. Commit/push only when the user asks.
 
@@ -20,6 +20,7 @@ All development work in this project goes through Matt Pocock's skills. Skills l
 
 - Before choosing a step, read `.agents/skills/ask-matt/SKILL.md`: it is the map of the flows and says which skill fits the situation. Before stating what a skill does or skipping a step, read that skill's `SKILL.md`.
 - Follow the chosen skill as written. Do not add, drop, or reorder steps on your own; when a skill leaves a choice open, ask the user.
+- The issue tracker is per developer and is not configured in this repository. When a skill needs it and neither the user's instructions nor a local `docs/agents/issue-tracker.md` say where it is, ask the user; the user can run the `setup-matt-pocock-skills` skill once to set it up. That skill writes `docs/agents/issue-tracker.md` and an `## Agent skills` block into `CLAUDE.md` (a symlink to this file): both are the developer's local configuration, never committed.
 - Unit tests are written test-first with the `tdd` skill. Before writing or editing any `*.test.ts`, read the project skill `writing-tests` (Vitest specifics, mocking `webextension-polyfill`/`raindropApi` at the boundary, this repo's bug classes). Never hit the network in a unit test.
 
 ## Commands
@@ -50,13 +51,19 @@ Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment)
 
 ## Critical boundaries
 
+- **One source of truth:** one instruction or fact lives in one document. When you write or edit documentation or instructions, link to that document, or to the part of it you need, and never duplicate it.
 - **Loop prevention:** all loop-prevention defenses must be preserved when editing sync code. The defenses and their limitations are in [loop-prevention.md](.agents/docs/loop-prevention.md).
 
 ## Task guides
 
 Read the guide before the action named in its condition.
 
-- [.agents/docs/sync-architecture.md](.agents/docs/sync-architecture.md) — read before changing or reasoning about sync behaviour in `src/background/` (reconcile, folder tree, Full Resync, deletion, mappings, Disconnect), storage, the Raindrop API client, or before adding a UI → background message action. Gives the reconcile flow, the state model, and the storage and API-client rules.
+- [.agents/docs/sync-architecture.md](.agents/docs/sync-architecture.md) — read before changing or reasoning about sync behaviour in `src/background/` (reconcile, folder tree, Full Resync, deletion, mappings, Disconnect) or storage, or before adding a UI → background message action. Gives the reconcile flow, the state model, and the storage rules.
+- [.agents/docs/raindrop-api.md](.agents/docs/raindrop-api.md) — read before changing or calling the Raindrop API client (`src/background/raindropApi.ts`) or anything that talks to `api.raindrop.io`. Gives the HTTP client, rate limiting, retries, token handling, and the bulk helpers to use.
 - [.agents/docs/loop-prevention.md](.agents/docs/loop-prevention.md) — read before changing anything that writes bookmarks or raindrops, the bookmark listeners or their debounce, reconcile decisions, hashing/URL normalization, or listener teardown on disable/disconnect. Gives every loop-prevention defense and its current limitation.
 - [.agents/docs/mv3-service-worker.md](.agents/docs/mv3-service-worker.md) — read before changing the background entry point (`src/background/index.ts`), listener or alarm registration, timers, async message/alarm handlers, or `reconcile_lock`. Gives the Chrome MV3 service-worker constraints and their limitations.
 - [.agents/docs/build-system.md](.agents/docs/build-system.md) — read before changing `webpack.config.js`, the manifests, entry points or copied assets, or before loading the extension into a browser by hand. Gives how the build works per browser and the manual loading steps.
+- [docs/tooling.md](docs/tooling.md) — read before writing or running tests of any layer. Gives the prerequisites, the test token setup, the unit, integration and live test layers, where each one's rules live, and the feedback loops (typecheck hook, `web-ext lint`, review checklist).
+- [docs/test-scenarios.md](docs/test-scenarios.md) — read before a live run in Chrome or Firefox, and before finishing any code change. Gives how to drive each browser, the §0 CORE and feature scenarios, and the "change → re-test" map.
+- [docs/pr-review.md](docs/pr-review.md) — read before reviewing or verifying a pull request. Gives the order of checks, their boundaries, and the report format.
+- [docs/agents/](docs/agents/) — read before a skill applies a triage label or reads domain docs (glossary, ADRs). Gives the triage label strings ([triage-labels.md](docs/agents/triage-labels.md)) and the domain-docs layout ([domain.md](docs/agents/domain.md)).

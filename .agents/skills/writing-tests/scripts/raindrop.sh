@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Raindrop API helper for integration-testing the sync engine.
-# Uses RAINDROP_TEST_TOKEN from the project-root .env (gitignored, never backed up).
+# Uses RAINDROP_TEST_TOKEN from the project-root .env (gitignored).
 # All test data uses the AITEST_ prefix so it can NEVER touch real collections.
 #
 #   .agents/skills/writing-tests/scripts/raindrop.sh tree     # print the whole collection tree

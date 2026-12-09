@@ -29,5 +29,6 @@ npm-debug.log*
 # Local-only workspace & tooling (not published)
 .claude/settings.local.json
 .archive/
+.tmp/
 *.local.md
-/docs/
+/docs.local/
