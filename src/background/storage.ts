@@ -1,7 +1,7 @@
 // Storage Manager for the extension
 
-import browser from 'webextension-polyfill';
-import { Mutex } from 'async-mutex';
+import browser from "webextension-polyfill";
+import { Mutex } from "async-mutex";
 import {
   ApiToken,
   SyncSettings,
@@ -12,15 +12,16 @@ import {
   STORAGE_KEYS,
   DEFAULT_SYNC_SETTINGS,
   DEFAULT_SYNC_STATS,
-} from '../types/storage';
-import { logger } from '../utils/logger';
+} from "../types/storage";
+import { logger } from "../utils/logger";
 
 // ==================== Storage Lock ====================
 
 /**
- * Serializes storage.local writes for atomicity. Thin wrapper over async-mutex;
+ * Serializes the bookmark-link mutations below and resetLocalState; other
+ * storage.local writes do not take it. Thin wrapper over async-mutex;
  * runExclusive releases the lock on both resolve and reject, so a failing task
- * cannot wedge the queue.
+ * cannot wedge the lock.
  */
 class StorageLock {
   private mutex = new Mutex();
@@ -40,9 +41,9 @@ export async function saveApiToken(token: string): Promise<void> {
     await browser.storage.local.set({
       [STORAGE_KEYS.API_TOKEN]: data,
     });
-    logger.debug('API token saved successfully');
+    logger.debug("API token saved successfully");
   } catch (error) {
-    logger.error('Failed to save API token', error);
+    logger.error("Failed to save API token", error);
     throw error;
   }
 }
@@ -53,38 +54,38 @@ export async function getApiToken(): Promise<string | null> {
     const data = result[STORAGE_KEYS.API_TOKEN] as ApiToken | undefined;
     return data?.testToken || null;
   } catch (error) {
-    logger.error('Failed to get API token', error);
+    logger.error("Failed to get API token", error);
     return null;
   }
 }
 
 /**
  * Disconnect = blank slate. Wipes ALL extension-owned local storage — token,
- * mappings, bookmark links, settings, queue, stats, and the transient queue
- * lock — so a disconnect is a full teardown of the extension's state (task
- * 011). The user's real data is untouched: browser bookmark folders and
+ * mappings, bookmark links, settings, stats, sync errors, and the transient
+ * reconcile lock — so a disconnect is a full teardown of the extension's state.
+ * The user's real data is untouched: browser bookmark folders and
  * Raindrop collections live outside `storage.local` and are the user's
  * responsibility, consistent with the "remove mapping ≠ delete data" model.
  *
- * Callers must quiesce background writers first (stop the queue processor,
- * unregister listeners, clear alarms) — that is what actually prevents a key
- * being resurrected after the clear, since most mutators write storage.local
- * directly rather than through this lock. The storageLock.run wrapper only
- * orders this against the link/queue mutators that do use it.
+ * Callers must quiesce background writers first (unregister listeners, clear
+ * alarms) — that is what actually prevents a key being resurrected after the
+ * clear, since most mutators write storage.local directly rather than through
+ * this lock. The storageLock.run wrapper only orders this against the
+ * bookmark-link mutators that do use it.
  */
 export async function resetLocalState(): Promise<void> {
   await storageLock.run(async () => {
     await browser.storage.local.clear();
-    logger.info('Extension local state reset (disconnect)');
+    logger.info("Extension local state reset (disconnect)");
   });
 }
 
 export async function clearApiToken(): Promise<void> {
   try {
     await browser.storage.local.remove(STORAGE_KEYS.API_TOKEN);
-    logger.debug('API token cleared successfully');
+    logger.debug("API token cleared successfully");
   } catch (error) {
-    logger.error('Failed to clear API token', error);
+    logger.error("Failed to clear API token", error);
     throw error;
   }
 }
@@ -101,9 +102,9 @@ export async function saveSettings(settings: SyncSettings): Promise<void> {
     await browser.storage.local.set({
       [STORAGE_KEYS.SYNC_SETTINGS]: settings,
     });
-    logger.debug('Settings saved successfully');
+    logger.debug("Settings saved successfully");
   } catch (error) {
-    logger.error('Failed to save settings', error);
+    logger.error("Failed to save settings", error);
     throw error;
   }
 }
@@ -113,14 +114,12 @@ export async function getSettings(): Promise<SyncSettings> {
     const result = await browser.storage.local.get(STORAGE_KEYS.SYNC_SETTINGS);
     return (result[STORAGE_KEYS.SYNC_SETTINGS] as SyncSettings) || DEFAULT_SYNC_SETTINGS;
   } catch (error) {
-    logger.error('Failed to get settings', error);
+    logger.error("Failed to get settings", error);
     return { ...DEFAULT_SYNC_SETTINGS };
   }
 }
 
-export async function updateSettings(
-  updates: Partial<SyncSettings>
-): Promise<SyncSettings> {
+export async function updateSettings(updates: Partial<SyncSettings>): Promise<SyncSettings> {
   const current = await getSettings();
   const updated = { ...current, ...updates };
   await saveSettings(updated);
@@ -129,35 +128,31 @@ export async function updateSettings(
 
 // ==================== Folder Mappings ====================
 
-export async function saveFolderMappings(
-  mappings: FolderMapping[]
-): Promise<void> {
+export async function saveFolderMappings(mappings: FolderMapping[]): Promise<void> {
   try {
     await browser.storage.local.set({
       [STORAGE_KEYS.FOLDER_MAPPINGS]: mappings,
     });
-    logger.debug('Folder mappings saved', { count: mappings.length });
+    logger.debug("Folder mappings saved", { count: mappings.length });
   } catch (error) {
-    logger.error('Failed to save folder mappings', error);
+    logger.error("Failed to save folder mappings", error);
     throw error;
   }
 }
 
 export async function getFolderMappings(): Promise<FolderMapping[]> {
   try {
-    const result = await browser.storage.local.get(
-      STORAGE_KEYS.FOLDER_MAPPINGS
-    );
+    const result = await browser.storage.local.get(STORAGE_KEYS.FOLDER_MAPPINGS);
     return (result[STORAGE_KEYS.FOLDER_MAPPINGS] as FolderMapping[]) || [];
   } catch (error) {
-    logger.error('Failed to get folder mappings', error);
+    logger.error("Failed to get folder mappings", error);
     return [];
   }
 }
 
 /**
  * With no folder mappings there is nothing to sync, so auto-sync must not stay
- * on (task 012 — "no mapping, no sync"). Called after a mapping is removed:
+ * on "no mapping, no sync". Called after a mapping is removed:
  * when the last one is gone, force `enabled` off. Returns true only when it
  * actually flipped enabled from on to off, so the caller can tear down the
  * auto-sync services. No-op when a mapping still exists or sync is already off.
@@ -170,24 +165,20 @@ export async function disableAutoSyncIfNoMappings(): Promise<boolean> {
   if (!settings.enabled) return false;
 
   await updateSettings({ enabled: false });
-  logger.info('No folder mappings left — auto-sync disabled');
+  logger.info("No folder mappings left — auto-sync disabled");
   return true;
 }
 
-export async function addFolderMapping(
-  mapping: FolderMapping
-): Promise<FolderMapping[]> {
+export async function addFolderMapping(mapping: FolderMapping): Promise<FolderMapping[]> {
   const mappings = await getFolderMappings();
 
   // Check for duplicates
   const exists = mappings.find(
-    (m) =>
-      m.firefoxFolderId === mapping.firefoxFolderId ||
-      m.raindropCollectionId === mapping.raindropCollectionId
+    (m) => m.firefoxFolderId === mapping.firefoxFolderId || m.raindropCollectionId === mapping.raindropCollectionId
   );
 
   if (exists) {
-    throw new Error('Mapping already exists for this folder or collection');
+    throw new Error("Mapping already exists for this folder or collection");
   }
 
   mappings.push(mapping);
@@ -197,10 +188,10 @@ export async function addFolderMapping(
 
 export async function removeFolderMapping(mappingId: string): Promise<void> {
   const mappings = await getFolderMappings();
-  
+
   // Find mapping to be removed and its children (recursively if needed, though depth 1 is common)
   const idsToRemove = new Set<string>([mappingId]);
-  
+
   // One pass for children is enough for depth 1, but let's be more robust
   let added;
   do {
@@ -220,17 +211,14 @@ export async function removeFolderMapping(mappingId: string): Promise<void> {
   const links = await getBookmarkLinks();
   const filteredLinks = links.filter((l) => !idsToRemove.has(l.mappingId));
   await saveBookmarkLinks(filteredLinks);
-  
-  logger.info('Removed folder mapping(s) and associated links', { 
+
+  logger.info("Removed folder mapping(s) and associated links", {
     removedMappings: idsToRemove.size,
-    removedLinks: links.length - filteredLinks.length 
+    removedLinks: links.length - filteredLinks.length,
   });
 }
 
-export async function updateFolderMapping(
-  mappingId: string,
-  updates: Partial<FolderMapping>
-): Promise<FolderMapping | null> {
+export async function updateFolderMapping(mappingId: string, updates: Partial<FolderMapping>): Promise<FolderMapping | null> {
   const mappings = await getFolderMappings();
   const index = mappings.findIndex((m) => m.id === mappingId);
 
@@ -241,21 +229,14 @@ export async function updateFolderMapping(
   return mappings[index];
 }
 
-export async function findMappingByFirefoxId(
-  firefoxFolderId: string
-): Promise<FolderMapping | null> {
+export async function findMappingByFirefoxId(firefoxFolderId: string): Promise<FolderMapping | null> {
   const mappings = await getFolderMappings();
   return mappings.find((m) => m.firefoxFolderId === firefoxFolderId) || null;
 }
 
-export async function findMappingByRaindropId(
-  raindropCollectionId: number
-): Promise<FolderMapping | null> {
+export async function findMappingByRaindropId(raindropCollectionId: number): Promise<FolderMapping | null> {
   const mappings = await getFolderMappings();
-  return (
-    mappings.find((m) => m.raindropCollectionId === raindropCollectionId) ||
-    null
-  );
+  return mappings.find((m) => m.raindropCollectionId === raindropCollectionId) || null;
 }
 
 // ==================== Bookmark Links ====================
@@ -266,9 +247,9 @@ async function _saveBookmarkLinks(links: BookmarkLink[]): Promise<void> {
     await browser.storage.local.set({
       [STORAGE_KEYS.BOOKMARK_LINKS]: links,
     });
-    logger.debug('Bookmark links saved', { count: links.length });
+    logger.debug("Bookmark links saved", { count: links.length });
   } catch (error) {
-    logger.error('Failed to save bookmark links', error);
+    logger.error("Failed to save bookmark links", error);
     throw error;
   }
 }
@@ -280,12 +261,10 @@ export async function saveBookmarkLinks(links: BookmarkLink[]): Promise<void> {
 
 export async function getBookmarkLinks(): Promise<BookmarkLink[]> {
   try {
-    const result = await browser.storage.local.get(
-      STORAGE_KEYS.BOOKMARK_LINKS
-    );
+    const result = await browser.storage.local.get(STORAGE_KEYS.BOOKMARK_LINKS);
     return (result[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[]) || [];
   } catch (error) {
-    logger.error('Failed to get bookmark links', error);
+    logger.error("Failed to get bookmark links", error);
     return [];
   }
 }
@@ -296,15 +275,13 @@ export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
 
     // Check if link already exists to avoid duplicates
     // Each Firefox ID and each Raindrop ID should have at most one link
-    const exists = links.some(
-      (l) => l.firefoxId === link.firefoxId || l.raindropId === link.raindropId
-    );
+    const exists = links.some((l) => l.firefoxId === link.firefoxId || l.raindropId === link.raindropId);
 
     if (!exists) {
       links.push(link);
       await _saveBookmarkLinks(links);
     } else {
-      logger.debug('Bookmark link already exists for this ID, skipping', {
+      logger.debug("Bookmark link already exists for this ID, skipping", {
         firefoxId: link.firefoxId,
         raindropId: link.raindropId,
       });
@@ -312,10 +289,7 @@ export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
   });
 }
 
-export async function updateBookmarkLink(
-  linkId: string,
-  updates: Partial<BookmarkLink>
-): Promise<BookmarkLink | null> {
+export async function updateBookmarkLink(linkId: string, updates: Partial<BookmarkLink>): Promise<BookmarkLink | null> {
   return storageLock.run(async () => {
     const links = await getBookmarkLinks();
     const index = links.findIndex((l) => l.id === linkId);
@@ -336,9 +310,7 @@ export async function removeBookmarkLink(linkId: string): Promise<void> {
   });
 }
 
-export async function removeBookmarkLinksForMapping(
-  mappingId: string
-): Promise<void> {
+export async function removeBookmarkLinksForMapping(mappingId: string): Promise<void> {
   return storageLock.run(async () => {
     const links = await getBookmarkLinks();
     const filtered = links.filter((l) => l.mappingId !== mappingId);
@@ -348,10 +320,7 @@ export async function removeBookmarkLinksForMapping(
   });
 }
 
-export async function findBookmarkLink(
-  firefoxId?: string,
-  raindropId?: number
-): Promise<BookmarkLink | null> {
+export async function findBookmarkLink(firefoxId?: string, raindropId?: number): Promise<BookmarkLink | null> {
   const links = await getBookmarkLinks();
 
   if (firefoxId) {
@@ -367,16 +336,12 @@ export async function findBookmarkLink(
   return null;
 }
 
-export async function findBookmarkLinkByUrl(
-  url: string
-): Promise<BookmarkLink | null> {
+export async function findBookmarkLinkByUrl(url: string): Promise<BookmarkLink | null> {
   const links = await getBookmarkLinks();
   return links.find((l) => l.url === url) || null;
 }
 
-export async function getBookmarkLinksForMapping(
-  mappingId: string
-): Promise<BookmarkLink[]> {
+export async function getBookmarkLinksForMapping(mappingId: string): Promise<BookmarkLink[]> {
   const links = await getBookmarkLinks();
   return links.filter((l) => l.mappingId === mappingId);
 }
@@ -385,10 +350,7 @@ export async function getBookmarkLinksForMapping(
 
 export async function getSyncStats(): Promise<SyncStats> {
   try {
-    const result = await browser.storage.local.get([
-      STORAGE_KEYS.SYNC_STATS,
-      STORAGE_KEYS.BOOKMARK_LINKS,
-    ]);
+    const result = await browser.storage.local.get([STORAGE_KEYS.SYNC_STATS, STORAGE_KEYS.BOOKMARK_LINKS]);
     const stats = (result[STORAGE_KEYS.SYNC_STATS] as SyncStats) || {
       ...DEFAULT_SYNC_STATS,
     };
@@ -400,14 +362,12 @@ export async function getSyncStats(): Promise<SyncStats> {
       totalSynced: links.length,
     };
   } catch (error) {
-    logger.error('Failed to get sync stats', error);
+    logger.error("Failed to get sync stats", error);
     return { ...DEFAULT_SYNC_STATS };
   }
 }
 
-export async function updateSyncStats(
-  updates: Partial<SyncStats>
-): Promise<SyncStats> {
+export async function updateSyncStats(updates: Partial<SyncStats>): Promise<SyncStats> {
   const current = await getSyncStats();
   const updated = { ...current, ...updates };
 
@@ -417,12 +377,12 @@ export async function updateSyncStats(
     });
     return updated;
   } catch (error) {
-    logger.error('Failed to update sync stats', error);
+    logger.error("Failed to update sync stats", error);
     throw error;
   }
 }
 
-// ==================== Sync Errors (inline, task 015) ====================
+// ==================== Sync Errors (inline) ====================
 
 // The errors from the LAST reconcile pass, replaced wholesale on every pass
 // (clean pass → []). The Options page renders each entry inline next to the
@@ -434,7 +394,7 @@ export async function getSyncErrors(): Promise<SyncErrorEntry[]> {
     const result = await browser.storage.local.get(STORAGE_KEYS.SYNC_ERRORS);
     return (result[STORAGE_KEYS.SYNC_ERRORS] as SyncErrorEntry[]) || [];
   } catch (error) {
-    logger.error('Failed to get sync errors', error);
+    logger.error("Failed to get sync errors", error);
     return [];
   }
 }
@@ -445,19 +405,18 @@ export async function setSyncErrors(errors: SyncErrorEntry[]): Promise<void> {
       [STORAGE_KEYS.SYNC_ERRORS]: errors.slice(0, MAX_SYNC_ERRORS),
     });
   } catch (error) {
-    logger.error('Failed to set sync errors', error);
+    logger.error("Failed to set sync errors", error);
   }
 }
-
 
 // ==================== Utility Functions ====================
 
 export async function clearAllData(): Promise<void> {
   try {
     await browser.storage.local.clear();
-    logger.info('All storage data cleared');
+    logger.info("All storage data cleared");
   } catch (error) {
-    logger.error('Failed to clear all data', error);
+    logger.error("Failed to clear all data", error);
     throw error;
   }
 }
@@ -469,19 +428,17 @@ export async function exportData(): Promise<Record<string, unknown>> {
     delete data[STORAGE_KEYS.API_TOKEN];
     return data;
   } catch (error) {
-    logger.error('Failed to export data', error);
+    logger.error("Failed to export data", error);
     throw error;
   }
 }
 
-export async function importData(
-  data: Record<string, unknown>
-): Promise<void> {
+export async function importData(data: Record<string, unknown>): Promise<void> {
   try {
     await browser.storage.local.set(data);
-    logger.info('Data imported successfully');
+    logger.info("Data imported successfully");
   } catch (error) {
-    logger.error('Failed to import data', error);
+    logger.error("Failed to import data", error);
     throw error;
   }
 }

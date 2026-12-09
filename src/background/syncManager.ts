@@ -1,8 +1,8 @@
 // Sync Manager - Core synchronization logic
 
-import { FolderMapping, BookmarkLink, SyncErrorEntry, SyncErrorType } from '../types/storage';
-import { SyncStatus } from '../types/messages';
-import { Raindrop, Collection } from '../types/raindrop';
+import { FolderMapping, BookmarkLink, SyncErrorEntry, SyncErrorType } from "../types/storage";
+import { SyncStatus } from "../types/messages";
+import { Raindrop, Collection } from "../types/raindrop";
 import {
   getSettings,
   updateSettings,
@@ -19,7 +19,7 @@ import {
   getSyncStats,
   setSyncErrors,
   isAuthenticated as checkIsAuthenticated,
-} from './storage';
+} from "./storage";
 import {
   getAllCollections,
   getAllRaindropsInCollection,
@@ -31,10 +31,10 @@ import {
   deleteCollection,
   getCollection,
   getCurrentUser,
-} from './raindropApi';
-import { setSyncing } from './bookmarkListeners';
-import browser, { Bookmarks, Alarms } from 'webextension-polyfill';
-import { logger } from '../utils/logger';
+} from "./raindropApi";
+import { setSyncing } from "./bookmarkListeners";
+import browser, { Bookmarks, Alarms } from "webextension-polyfill";
+import { logger } from "../utils/logger";
 import {
   generateId,
   computeBookmarkHash,
@@ -44,15 +44,10 @@ import {
   normalizeUrl,
   urlsMatch,
   isValidSyncUrl,
-} from '../utils/hash';
-import { isBookmarkNode, isFolderNode } from '../utils/bookmarkNode';
-import {
-  namesMatch,
-  decideBookmarkAction,
-  decideRenameAction,
-  type BookmarkSnapshot,
-} from './reconcile';
-import { getChildCollectionsOf } from '../utils/collections';
+} from "../utils/hash";
+import { isBookmarkNode, isFolderNode } from "../utils/bookmarkNode";
+import { namesMatch, decideBookmarkAction, decideRenameAction, type BookmarkSnapshot } from "./reconcile";
+import { getChildCollectionsOf } from "../utils/collections";
 
 // ==================== Initial Sync ====================
 
@@ -64,14 +59,11 @@ export interface InitialSyncResult {
   errors: string[];
 }
 
-// Since task 014 this is a thin wrapper over the unified three-way reconcile:
+// This is a thin wrapper over the unified three-way reconcile:
 // build/refresh the folder↔collection subtree, then run one global reconcile
 // pass. With no baseline (fresh mapping) the engine unions both sides by
-// construction — same semantics the old initialSyncForMapping implemented by
-// hand, minus its duplicate-creation races (task 013).
-export async function performInitialSync(
-  mapping: FolderMapping
-): Promise<InitialSyncResult> {
+// construction, without duplicate-creation races.
+export async function performInitialSync(mapping: FolderMapping): Promise<InitialSyncResult> {
   logger.info(`Starting initial sync for folder: ${mapping.folderName}`);
 
   // The subtree walk repeats inside reconcileAllMappings — accepted double
@@ -95,25 +87,21 @@ export async function performInitialSync(
     foldersSynced: subtree.length,
     errors: r.errors,
   };
-  logger.info('Initial sync completed', result);
+  logger.info("Initial sync completed", result);
   return result;
 }
 
-// ==================== Deletion Propagation (task 010) ====================
+// ==================== Deletion Propagation ====================
 
 // Distinguish a genuine "bookmark does not exist" rejection from a transient
-// error, so deletion catch-up can fail closed (task 006). Messages differ per
+// error, so deletion catch-up can fail closed. Messages differ per
 // browser: Firefox "Bookmark not found"; Chrome "Can't find bookmark for id.".
 // A Raindrop API error carrying HTTP 404 — the collection genuinely does not
 // exist (deleted). apiRequest attaches `.status` to the thrown error. Used to
 // confirm a deletion before acting, so an incomplete collections list or a
 // transient/network error never triggers a destructive folder removal.
 function isCollectionNotFoundError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { status?: number }).status === 404
-  );
+  return typeof error === "object" && error !== null && (error as { status?: number }).status === 404;
 }
 
 function isBookmarkNotFoundError(error: unknown): boolean {
@@ -129,12 +117,12 @@ function isBookmarkNotFoundError(error: unknown): boolean {
 }
 
 /**
- * Propagate browser folder deletions to Raindrop (task 010, direction A).
+ * Propagate browser folder deletions to Raindrop (direction A).
  *
- * Bidirectional-delete model (iCloud/GDrive): a mapped browser folder that was
+ * Bidirectional-delete model: a mapped browser folder that was
  * deleted must delete its Raindrop collection too, then drop the mapping.
- * `deleteCollection` cascades server-side — child collections are removed and
- * their raindrops go to Trash (verified against the API), so one call handles a
+ * `deleteCollection` cascades server-side — the Raindrop API removes child
+ * collections and moves their raindrops to Trash, so one call handles a
  * whole subtree. Running BEFORE reconcile (and re-fetching the collections
  * cache after) means the deleted collection is gone from the cache, so reconcile
  * never resurrects the folder.
@@ -143,9 +131,8 @@ function isBookmarkNotFoundError(error: unknown): boolean {
  * "bookmark not found" triggers deletion. A transient error (network, etc.) is
  * treated as "folder still there" so a flaky read never destroys data.
  *
- * Supersedes task 008's prune, which kept the collection (that produced the
- * "deleted nested folder keeps coming back" bug — reconcile re-created it from
- * the surviving collection).
+ * The collection must be deleted, not kept: reconcile would re-create the
+ * deleted folder from a surviving collection.
  *
  * Returns the ids of the removed mappings.
  */
@@ -163,10 +150,7 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
       continue; // folder exists → keep
     } catch (error) {
       if (!isBookmarkNotFoundError(error)) {
-        logger.warn(
-          `Skipping "${mapping.folderName}" — folder check failed with a non-not-found error`,
-          error
-        );
+        logger.warn(`Skipping "${mapping.folderName}" — folder check failed with a non-not-found error`, error);
         continue;
       }
     }
@@ -212,7 +196,7 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
 }
 
 /**
- * Propagate Raindrop collection deletions to the browser (task 010, direction B).
+ * Propagate Raindrop collection deletions to the browser (direction B).
  *
  * The other half of bidirectional delete: a collection deleted on the server
  * removes the mapped browser folder (removeTree cascades child folders) and
@@ -225,18 +209,14 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
  *
  * Returns the ids of the removed mappings.
  */
-export async function propagateRaindropCollectionDeletions(
-  collectionsCache: Collection[]
-): Promise<string[]> {
+export async function propagateRaindropCollectionDeletions(collectionsCache: Collection[]): Promise<string[]> {
   const removedIds: string[] = [];
 
   // Too dangerous to act on an empty list — a transient wipe would mass-delete
   // every synced folder. getAllCollections throws on fetch failure, but the
   // blast radius of a false "empty" isn't worth it.
   if (collectionsCache.length === 0) {
-    logger.warn(
-      'Skipping Raindrop-side deletion propagation — empty collections cache'
-    );
+    logger.warn("Skipping Raindrop-side deletion propagation — empty collections cache");
     return removedIds;
   }
 
@@ -273,10 +253,7 @@ export async function propagateRaindropCollectionDeletions(
     } catch (error) {
       // Folder may already be gone (cascaded with a parent removed earlier this
       // pass, or deleted by the user) — tolerate and still drop the mapping.
-      logger.warn(
-        `removeTree(${mapping.firefoxFolderId}) failed (may already be gone) for "${mapping.folderName}"`,
-        error
-      );
+      logger.warn(`removeTree(${mapping.firefoxFolderId}) failed (may already be gone) for "${mapping.folderName}"`, error);
     }
     try {
       await removeFolderMapping(mapping.id);
@@ -289,11 +266,11 @@ export async function propagateRaindropCollectionDeletions(
   return removedIds;
 }
 
-// ==================== Unified Three-Way Reconcile (task 014) ====================
+// ==================== Unified Three-Way Reconcile ====================
 
 // Stale-tolerant storage lock: only one reconcile at a time, surviving MV3 SW
-// restarts (same pattern the old queue used).
-const RECONCILE_LOCK_KEY = 'reconcile_lock';
+// restarts.
+const RECONCILE_LOCK_KEY = "reconcile_lock";
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
 
 async function acquireReconcileLock(): Promise<boolean> {
@@ -328,7 +305,7 @@ function buildLink(
     title,
     lastModified: Date.now(),
     contentHash,
-    syncStatus: 'synced',
+    syncStatus: "synced",
     mappingId,
   };
 }
@@ -347,7 +324,7 @@ export interface ReconcileResult {
 // NOTE: no `settings.enabled` guard here — the toggle gates only the
 // AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
 // Manual "Sync Now" / "Full Resync" call this directly and must run
-// regardless (task 007).
+// regardless.
 export async function reconcileAllMappings(): Promise<ReconcileResult> {
   const result: ReconcileResult = {
     pushed: 0,
@@ -361,11 +338,11 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
   };
 
   if (!(await acquireReconcileLock())) {
-    logger.debug('Reconcile already in progress (lock held), skipping');
+    logger.debug("Reconcile already in progress (lock held), skipping");
     return result;
   }
 
-  // Structured errors for the UI (task 015): same messages as result.errors,
+  // Structured errors for the UI: same messages as result.errors,
   // plus a short `type` (which operation failed) so the Options panel can show
   // "type — message". Persisted (replace-all) at pass end, so a clean pass
   // clears them and a re-run reflects only the current state.
@@ -377,7 +354,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 
   setSyncing(true);
   try {
-    // Structural passes first — identical order to the old push/pull preamble.
+    // Structural passes first: folder deletions, then collection deletions.
     await propagateBrowserFolderDeletions();
     if ((await getFolderMappings()).length === 0) {
       await setSyncErrors([]);
@@ -392,7 +369,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         await reconcileFolderTree(root, collectionsCache);
       } catch (error) {
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
-        recordError('folder', msg);
+        recordError("folder", msg);
         logger.error(msg);
       }
     }
@@ -404,16 +381,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     // ---- Snapshot both sides globally (cross-mapping move detection) ----
     // A mapping whose side could not be read is UNAVAILABLE: its links are
     // skipped entirely, so a failed read never looks like "everything deleted"
-    // (deletion-safety guard, parity with task 001).
+    // (deletion-safety guard).
     const unavailable = new Set<string>();
 
     const raindropsByMapping = new Map<string, Raindrop[]>();
     const raindropLoc = new Map<number, { raindrop: Raindrop; mappingId: string }>();
     for (const m of allMappings) {
       if (!existingCollectionIds.has(m.raindropCollectionId)) {
-        logger.warn(
-          `Collection ${m.raindropCollectionId} ("${m.raindropCollectionName}") not in cache, skipping mapping ${m.folderName}`
-        );
+        logger.warn(`Collection ${m.raindropCollectionId} ("${m.raindropCollectionName}") not in cache, skipping mapping ${m.folderName}`);
         unavailable.add(m.id);
         continue;
       }
@@ -423,20 +398,15 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         for (const r of drops) raindropLoc.set(r._id, { raindrop: r, mappingId: m.id });
       } catch (error) {
         unavailable.add(m.id);
-        recordError('fetch', `Failed to fetch raindrops for ${m.folderName}: ${error}`);
+        recordError("fetch", `Failed to fetch raindrops for ${m.folderName}: ${error}`);
       }
     }
 
     const browserByMapping = new Map<string, Bookmarks.BookmarkTreeNode[]>();
-    const browserLoc = new Map<
-      string,
-      { node: Bookmarks.BookmarkTreeNode; mappingId: string }
-    >();
+    const browserLoc = new Map<string, { node: Bookmarks.BookmarkTreeNode; mappingId: string }>();
     for (const m of allMappings) {
       try {
-        const children = (
-          await browser.bookmarks.getChildren(m.firefoxFolderId)
-        ).filter(isBookmarkNode);
+        const children = (await browser.bookmarks.getChildren(m.firefoxFolderId)).filter(isBookmarkNode);
         browserByMapping.set(m.id, children);
         for (const b of children) browserLoc.set(b.id, { node: b, mappingId: m.id });
       } catch (error) {
@@ -452,10 +422,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       const bLoc = browserLoc.get(link.firefoxId);
       const rLoc = raindropLoc.get(link.raindropId);
       // A side that resolved into an unavailable mapping can't be judged — skip.
-      if (
-        (bLoc && unavailable.has(bLoc.mappingId)) ||
-        (rLoc && unavailable.has(rLoc.mappingId))
-      ) {
+      if ((bLoc && unavailable.has(bLoc.mappingId)) || (rLoc && unavailable.has(rLoc.mappingId))) {
         continue;
       }
 
@@ -486,9 +453,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 
       try {
         switch (decideBookmarkAction(base, browserSnap, raindropSnap)) {
-          case 'none':
+          case "none":
             break;
-          case 'push-update': {
+          case "push-update": {
             const target = mappingById.get(bLoc!.mappingId)!;
             const updates: Record<string, unknown> = {
               link: bLoc!.node.url,
@@ -504,12 +471,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
               contentHash: browserSnap!.hash,
               mappingId: bLoc!.mappingId,
               lastModified: Date.now(),
-              syncStatus: 'synced',
+              syncStatus: "synced",
             });
             result.pushed++;
             break;
           }
-          case 'pull-update': {
+          case "pull-update": {
             const target = mappingById.get(rLoc!.mappingId)!;
             let firefoxId = link.firefoxId;
             if (!bLoc) {
@@ -523,12 +490,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             } else {
               if (browserSnap!.hash !== raindropSnap!.hash) {
                 await browser.bookmarks.update(link.firefoxId, {
-                  title: titleForBrowser(
-                    rLoc!.raindrop.link,
-                    rLoc!.raindrop.title,
-                    bLoc.node.title,
-                    link.url
-                  ),
+                  title: titleForBrowser(rLoc!.raindrop.link, rLoc!.raindrop.title, bLoc.node.title, link.url),
                   url: rLoc!.raindrop.link,
                 });
               }
@@ -545,17 +507,17 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
               contentHash: raindropSnap!.hash,
               mappingId: rLoc!.mappingId,
               lastModified: Date.now(),
-              syncStatus: 'synced',
+              syncStatus: "synced",
             });
             result.pulled++;
             break;
           }
-          case 'delete-in-raindrop':
+          case "delete-in-raindrop":
             await deleteRaindrop(link.raindropId); // Raindrop Trash keeps it recoverable
             await removeBookmarkLink(link.id);
             result.deletedInRaindrop++;
             break;
-          case 'delete-in-browser':
+          case "delete-in-browser":
             try {
               await browser.bookmarks.remove(link.firefoxId);
             } catch {
@@ -564,12 +526,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             await removeBookmarkLink(link.id);
             result.deletedInBrowser++;
             break;
-          case 'drop-link':
+          case "drop-link":
             await removeBookmarkLink(link.id);
             break;
         }
       } catch (error) {
-        recordError('sync', `Reconcile failed for "${link.title}": ${error}`);
+        recordError("sync", `Reconcile failed for "${link.title}": ${error}`);
       }
     }
 
@@ -606,24 +568,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         if (match) {
           // Same URL on both sides → adopt: link them; Raindrop wins content.
           try {
-            if (
-              computeBookmarkHash(node.url, node.title) !==
-              computeRaindropHash(match.link, match.title)
-            ) {
+            if (computeBookmarkHash(node.url, node.title) !== computeRaindropHash(match.link, match.title)) {
               await browser.bookmarks.update(node.id, {
                 title: match.title,
                 url: match.link,
               });
             }
             await addBookmarkLink(
-              buildLink(
-                node.id,
-                match._id,
-                match.link,
-                match.title,
-                computeRaindropHash(match.link, match.title),
-                m.id
-              )
+              buildLink(node.id, match._id, match.link, match.title, computeRaindropHash(match.link, match.title), m.id)
             );
             unlinkedDropByUrl.delete(normalized);
             linkedRaindropIds.add(match._id);
@@ -631,7 +583,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             result.adopted++;
           } catch (error) {
             // One bad adoption must not abort the rest of the pass.
-            recordError('sync', `Failed to adopt "${node.title}": ${error}`);
+            recordError("sync", `Failed to adopt "${node.title}": ${error}`);
           }
         } else {
           toCreate.push(node);
@@ -649,9 +601,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
           // Splice-match back by URL — never link the same bookmark twice.
           const remaining = [...toCreate];
           for (const createdDrop of created) {
-            const idx = remaining.findIndex(
-              (b) => b.url && urlsMatch(b.url, createdDrop.link)
-            );
+            const idx = remaining.findIndex((b) => b.url && urlsMatch(b.url, createdDrop.link));
             if (idx === -1) continue;
             const [node] = remaining.splice(idx, 1);
             await addBookmarkLink(
@@ -668,7 +618,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             result.createdInRaindrop++;
           }
         } catch (error) {
-          recordError('create', `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
+          recordError("create", `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
         }
       }
 
@@ -685,20 +635,11 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             title: r.title,
             url: r.link,
           });
-          await addBookmarkLink(
-            buildLink(
-              created.id,
-              r._id,
-              r.link,
-              r.title,
-              computeRaindropHash(r.link, r.title),
-              m.id
-            )
-          );
+          await addBookmarkLink(buildLink(created.id, r._id, r.link, r.title, computeRaindropHash(r.link, r.title), m.id));
           linkedUrls.add(normalized);
           result.createdInBrowser++;
         } catch (error) {
-          recordError('create', `Failed to create bookmark for "${r.title}": ${error}`);
+          recordError("create", `Failed to create bookmark for "${r.title}": ${error}`);
         }
       }
 
@@ -713,20 +654,20 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       await setSyncErrors(errorEntries);
       await updateSyncStats({
         lastSyncTime: Date.now(),
-        lastSyncStatus: result.errors.length === 0 ? 'success' : 'partial',
+        lastSyncStatus: result.errors.length === 0 ? "success" : "partial",
       });
     } catch (persistError) {
-      logger.error('Failed to persist reconcile results', persistError);
+      logger.error("Failed to persist reconcile results", persistError);
     }
-    logger.info('Reconcile completed', result);
+    logger.info("Reconcile completed", result);
     return result;
   } catch (error) {
     // A failure that aborted the whole pass (e.g. the collection fetch threw —
     // offline / server down / bad token). Surface it in the panel as a
     // connection error so a fully-failed background pass isn't silent.
-    recordError('connection', `Sync failed: ${error}`);
+    recordError("connection", `Sync failed: ${error}`);
     await setSyncErrors(errorEntries);
-    await updateSyncStats({ lastSyncTime: Date.now(), lastSyncStatus: 'failed' });
+    await updateSyncStats({ lastSyncTime: Date.now(), lastSyncStatus: "failed" });
     throw error;
   } finally {
     setSyncing(false);
@@ -737,25 +678,20 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
 // ==================== Nested Folder Sync ====================
 
 // Safety ceiling against runaway recursion, not a feature limit: Raindrop.io
-// accepts far deeper nesting (probed ≥8 levels), and real bookmark trees are
+// accepts at least 8 levels of nesting, and real bookmark trees are
 // rarely deeper than a handful. 20 covers any realistic tree while still
-// bounding pathological cases (task 007). Raise if a real use case needs it.
+// bounding pathological cases. Raise if a real use case needs it.
 const MAX_SYNC_DEPTH = 20;
 
-
 /**
- * Recursive structural reconciliation of a mapped folder↔collection pair
- * (task 001). Walks both sides' children, creates whatever is missing
+ * Recursive structural reconciliation of a mapped folder↔collection pair.
+ * Walks both sides' children, creates whatever is missing
  * (folders, collections, child mappings), and recurses. Idempotent:
  * re-running on an already reconciled tree creates nothing.
  *
  * Returns every mapping in the subtree, including `mapping` itself.
  */
-export async function reconcileFolderTree(
-  mapping: FolderMapping,
-  collectionsCache: Collection[],
-  depth = 0
-): Promise<FolderMapping[]> {
+export async function reconcileFolderTree(mapping: FolderMapping, collectionsCache: Collection[], depth = 0): Promise<FolderMapping[]> {
   const result: FolderMapping[] = [mapping];
 
   if (depth >= MAX_SYNC_DEPTH) {
@@ -763,9 +699,9 @@ export async function reconcileFolderTree(
     return result;
   }
 
-  // The mapping's own collection is gone (root resurrection is out of scope
-  // for task 001): reconciling anyway would create child collections under a
-  // dead parent id. Bail out; the pull guard already skips this mapping.
+  // The mapping's own collection is gone (root resurrection is out of scope):
+  // reconciling anyway would create child collections under a dead parent id.
+  // Bail out; the pull guard already skips this mapping.
   if (!collectionsCache.some((c) => c._id === mapping.raindropCollectionId)) {
     logger.warn(
       `Collection ${mapping.raindropCollectionId} ("${mapping.raindropCollectionName}") not found, skipping reconciliation for ${mapping.folderName}`
@@ -775,7 +711,7 @@ export async function reconcileFolderTree(
 
   setSyncing(true);
   try {
-    // Existing mappings are authoritative (grilling decision #1): a pair
+    // Existing mappings are authoritative: a pair
     // already linked by a mapping is never re-matched by name.
     const allMappings = await getFolderMappings();
     const mappingByCollectionId = new Map<number, FolderMapping>();
@@ -788,9 +724,7 @@ export async function reconcileFolderTree(
       mappingByFolderId.set(m.firefoxFolderId, m);
     }
 
-    const browserChildren = await browser.bookmarks.getChildren(
-      mapping.firefoxFolderId
-    );
+    const browserChildren = await browser.bookmarks.getChildren(mapping.firefoxFolderId);
     const subfolders = browserChildren.filter(isFolderNode);
 
     // Unmapped browser subfolders → match an existing child collection by
@@ -807,13 +741,8 @@ export async function reconcileFolderTree(
         continue;
       }
 
-      const nameMatch = getChildCollectionsOf(
-        mapping.raindropCollectionId,
-        collectionsCache
-      ).find(
-        (c) =>
-          !mappingByCollectionId.has(c._id) &&
-          namesMatch(c.title, subfolder.title)
+      const nameMatch = getChildCollectionsOf(mapping.raindropCollectionId, collectionsCache).find(
+        (c) => !mappingByCollectionId.has(c._id) && namesMatch(c.title, subfolder.title)
       );
 
       const childCollection =
@@ -844,10 +773,7 @@ export async function reconcileFolderTree(
 
     // Recompute AFTER the browser pass so freshly created collections are
     // included — their subtrees still need recursion.
-    const childCollections = getChildCollectionsOf(
-      mapping.raindropCollectionId,
-      collectionsCache
-    );
+    const childCollections = getChildCollectionsOf(mapping.raindropCollectionId, collectionsCache);
 
     for (const childCollection of childCollections) {
       const existingMapping = mappingByCollectionId.get(childCollection._id);
@@ -864,34 +790,26 @@ export async function reconcileFolderTree(
         // runs, so reaching here with a genuinely missing folder is an
         // inconsistent state — skip it (Direction A cleans it next pass)
         // rather than resurrecting it.
-        let browserFolder = subfolders.find(
-          (f) => f.id === existingMapping.firefoxFolderId
-        );
+        let browserFolder = subfolders.find((f) => f.id === existingMapping.firefoxFolderId);
         if (!browserFolder) {
           try {
-            [browserFolder] = await browser.bookmarks.get(
-              childMapping.firefoxFolderId
-            );
+            [browserFolder] = await browser.bookmarks.get(childMapping.firefoxFolderId);
           } catch {
             browserFolder = undefined;
           }
         }
         if (!browserFolder) continue;
 
-        // Rename B↔R (task 014): three-way against the baseline name
+        // Rename B↔R: three-way against the baseline name
         // (mapping.folderName = the name at last sync). Changed only in the
         // browser → push to Raindrop; changed only in Raindrop → pull;
         // both → conflict → Raindrop wins. ci+trim drift is not a rename.
-        const renameAction = decideRenameAction(
-          existingMapping.folderName,
-          browserFolder.title,
-          childCollection.title
-        );
-        if (renameAction === 'pull-rename') {
+        const renameAction = decideRenameAction(existingMapping.folderName, browserFolder.title, childCollection.title);
+        if (renameAction === "pull-rename") {
           await browser.bookmarks.update(childMapping.firefoxFolderId, {
             title: childCollection.title,
           });
-        } else if (renameAction === 'push-rename') {
+        } else if (renameAction === "push-rename") {
           await updateCollection(childCollection._id, {
             title: browserFolder.title,
           });
@@ -899,10 +817,7 @@ export async function reconcileFolderTree(
           childCollection.title = browserFolder.title;
         }
         const syncedName = childCollection.title;
-        if (
-          !namesMatch(existingMapping.folderName, syncedName) ||
-          existingMapping.raindropCollectionName !== syncedName
-        ) {
+        if (!namesMatch(existingMapping.folderName, syncedName) || existingMapping.raindropCollectionName !== syncedName) {
           childMapping = {
             ...childMapping,
             folderName: syncedName,
@@ -933,11 +848,7 @@ export async function reconcileFolderTree(
         await addFolderMapping(childMapping);
       }
 
-      const subtree = await reconcileFolderTree(
-        childMapping,
-        collectionsCache,
-        depth + 1
-      );
+      const subtree = await reconcileFolderTree(childMapping, collectionsCache, depth + 1);
       result.push(...subtree);
     }
 
@@ -948,22 +859,15 @@ export async function reconcileFolderTree(
 }
 
 /**
- * Legacy entry point kept for the `syncFolderWithChildren` message —
- * now a thin wrapper over reconcileFolderTree (task 001). The folder
+ * Entry point for the `syncFolderWithChildren` message: a thin wrapper
+ * over reconcileFolderTree. The folder
  * must already be mapped; returns the child mappings of the subtree.
  */
-export async function syncFolderWithChildren(
-  firefoxFolderId: string,
-  _raindropParentId: number | null
-): Promise<FolderMapping[]> {
+export async function syncFolderWithChildren(firefoxFolderId: string, _raindropParentId: number | null): Promise<FolderMapping[]> {
   const mappings = await getFolderMappings();
-  const rootMapping = mappings.find(
-    (m) => m.firefoxFolderId === firefoxFolderId
-  );
+  const rootMapping = mappings.find((m) => m.firefoxFolderId === firefoxFolderId);
   if (!rootMapping) {
-    logger.warn(
-      `syncFolderWithChildren: no mapping found for folder ${firefoxFolderId}`
-    );
+    logger.warn(`syncFolderWithChildren: no mapping found for folder ${firefoxFolderId}`);
     return [];
   }
 
@@ -985,13 +889,13 @@ export async function performFullResync(): Promise<{
   const mappings = await getFolderMappings();
 
   if (mappings.length === 0) {
-    return { success: true, results: [], errors: ['No mappings configured'] };
+    return { success: true, results: [], errors: ["No mappings configured"] };
   }
 
   // Clear existing links
   await saveBookmarkLinks([]);
 
-  // One global pass (task 014): with the link table cleared there is no
+  // One global pass: with the link table cleared there is no
   // baseline, so the engine unions every mapping (never deletes) and rebuilds
   // all links. Looping performInitialSync per mapping would run the same
   // global reconcile N times, attributing everything to the first mapping.
@@ -1020,7 +924,7 @@ export async function performFullResync(): Promise<{
 
 // ==================== Periodic Sync Setup ====================
 
-let syncAlarmName = 'raindrop-sync-interval';
+let syncAlarmName = "raindrop-sync-interval";
 
 export async function setupPeriodicSync(): Promise<void> {
   const settings = await getSettings();
@@ -1041,19 +945,17 @@ export async function setupPeriodicSync(): Promise<void> {
   }
 }
 
-export async function handleSyncAlarm(
-  alarm: Alarms.Alarm
-): Promise<void> {
+export async function handleSyncAlarm(alarm: Alarms.Alarm): Promise<void> {
   if (alarm.name === syncAlarmName) {
-    // Automatic path: honour the "Enable Sync" toggle (task 007). Manual
+    // Automatic path: honour the "Enable Sync" toggle. Manual
     // sync bypasses this by calling reconcileAllMappings directly.
     const settings = await getSettings();
     if (!settings.enabled) {
-      logger.debug('Auto-sync disabled, skipping periodic pull');
+      logger.debug("Auto-sync disabled, skipping periodic pull");
       return;
     }
-    logger.info('Periodic sync triggered');
-    // One unified three-way pass (task 014) — catches up both directions,
+    logger.info("Periodic sync triggered");
+    // One unified three-way pass — catches up both directions,
     // including deletions the real-time events missed.
     await reconcileAllMappings();
   }
@@ -1062,7 +964,7 @@ export async function handleSyncAlarm(
 // ==================== Status ====================
 
 // Re-export SyncStatus for consumers that import from syncManager
-export type { SyncStatus } from '../types/messages';
+export type { SyncStatus } from "../types/messages";
 
 // Cache username to avoid API call on every popup open
 let cachedUserName: string | undefined;
@@ -1077,7 +979,7 @@ export async function getSyncStatus(): Promise<SyncStatus> {
   const mappings = await getFolderMappings();
   const links = await getBookmarkLinks();
   const stats = await getSyncStats();
-  const { isSyncInProgress } = await import('./bookmarkListeners');
+  const { isSyncInProgress } = await import("./bookmarkListeners");
 
   let userName: string | undefined;
 
@@ -1108,4 +1010,3 @@ export async function getSyncStatus(): Promise<SyncStatus> {
     userName,
   };
 }
-

@@ -10,12 +10,12 @@ import {
   CollectionsResponse,
   RaindropsResponse,
   RaindropApiResponse,
-} from '../types/raindrop';
-import ky, { type Options, HTTPError } from 'ky';
-import { getApiToken, clearApiToken } from './storage';
-import { logger } from '../utils/logger';
+} from "../types/raindrop";
+import ky, { type Options, HTTPError } from "ky";
+import { getApiToken, clearApiToken } from "./storage";
+import { logger } from "../utils/logger";
 
-const API_BASE_URL = 'https://api.raindrop.io/rest/v1';
+const API_BASE_URL = "https://api.raindrop.io/rest/v1";
 
 // Rate limiting: 120 requests per minute (kept custom — simple sliding window,
 // reused as a ky beforeRequest hook).
@@ -27,9 +27,7 @@ class RateLimiter {
 
   async wait(): Promise<void> {
     const now = Date.now();
-    this.requests = this.requests.filter(
-      (time) => now - time < RATE_LIMIT_WINDOW
-    );
+    this.requests = this.requests.filter((time) => now - time < RATE_LIMIT_WINDOW);
 
     if (this.requests.length >= MAX_REQUESTS_PER_WINDOW) {
       const oldestRequest = this.requests[0];
@@ -47,20 +45,20 @@ const rateLimiter = new RateLimiter();
 async function getAccessToken(): Promise<string> {
   const token = await getApiToken();
   if (!token) {
-    throw new Error('Not authenticated. Please add your Test Token in Settings.');
+    throw new Error("Not authenticated. Please add your Test Token in Settings.");
   }
   return token;
 }
 
 // ky honors Retry-After on 429/503 natively, does exponential backoff on the
-// listed status codes, and retries network errors by default — replacing the
-// hand-rolled recursive retry. 401 is deliberately NOT in statusCodes, so it
-// never retries; it is handled (token cleared) in the afterResponse hook.
+// listed status codes, and retries network errors by default. 401 is
+// deliberately NOT in statusCodes, so it never retries; it is handled (token
+// cleared) in the afterResponse hook.
 const api = ky.create({
   prefixUrl: API_BASE_URL,
   retry: {
     limit: 3,
-    methods: ['get', 'post', 'put', 'delete'],
+    methods: ["get", "post", "put", "delete"],
     statusCodes: [429, 500, 502, 503, 504],
     backoffLimit: 120000,
     // Cap server-provided Retry-After at 120 s (ky's default is Infinity).
@@ -85,7 +83,7 @@ const api = ky.create({
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
         if (response.status === 401) {
-          logger.warn('Token is invalid, clearing...');
+          logger.warn("Token is invalid, clearing...");
           await clearApiToken();
         }
       },
@@ -93,20 +91,18 @@ const api = ky.create({
     beforeError: [
       (error: HTTPError) => {
         if (error.response) {
-          // Restore the contract the old apiRequest established: attach the HTTP
-          // status code directly on the thrown error so downstream consumers
-          // (e.g. syncManager's isCollectionNotFoundError) can read `error.status`
-          // without knowing about ky's HTTPError shape. ky only exposes status at
-          // error.response.status, so we mirror it to the top level here.
-          (error as unknown as { status?: number }).status =
-            error.response.status;
+          // Attach the HTTP status code directly on the thrown error so
+          // downstream consumers (e.g. syncManager's isCollectionNotFoundError)
+          // can read `error.status` without knowing about ky's HTTPError shape.
+          // ky only exposes status at error.response.status, so we mirror it
+          // to the top level here.
+          (error as unknown as { status?: number }).status = error.response.status;
         }
         if (error.response?.status === 401) {
           // Replace the default HTTPError message with a user-friendly one.
           // We mutate the message so the error stays an HTTPError instance
           // (isHTTPError check in ky's retry logic = no retry for 401).
-          error.message =
-            'Token invalid. Please check your Test Token in Settings.';
+          error.message = "Token invalid. Please check your Test Token in Settings.";
         }
         return error;
       },
@@ -114,27 +110,23 @@ const api = ky.create({
   },
 });
 
-async function apiRequest<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
-  endpoint: string,
-  data?: unknown
-): Promise<T> {
+async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint: string, data?: unknown): Promise<T> {
   // Fetch the token BEFORE calling ky: getAccessToken throws "Not authenticated"
   // when no token is stored, and doing it here (outside ky's retry loop) makes
   // that a fail-fast error instead of a 3×-retried one.
   const token = await getAccessToken();
 
   // ky forbids a leading slash on the input when prefixUrl is set.
-  const path = endpoint.replace(/^\//, '');
+  const path = endpoint.replace(/^\//, "");
 
   const options: Options = {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
+      "Content-Type": "application/json",
     },
   };
-  if (data && (method === 'POST' || method === 'PUT')) {
+  if (data && (method === "POST" || method === "PUT")) {
     options.json = data;
   }
 
@@ -147,23 +139,20 @@ async function apiRequest<T>(
 // ==================== Collections API ====================
 
 export async function getRootCollections(): Promise<Collection[]> {
-  const response = await apiRequest<CollectionsResponse>('GET', '/collections');
+  const response = await apiRequest<CollectionsResponse>("GET", "/collections");
 
   if (!response.result) {
-    throw new Error('Failed to get root collections');
+    throw new Error("Failed to get root collections");
   }
 
   return response.items;
 }
 
 export async function getChildCollections(): Promise<Collection[]> {
-  const response = await apiRequest<CollectionsResponse>(
-    'GET',
-    '/collections/childrens'
-  );
+  const response = await apiRequest<CollectionsResponse>("GET", "/collections/childrens");
 
   if (!response.result) {
-    throw new Error('Failed to get child collections');
+    throw new Error("Failed to get child collections");
   }
 
   return response.items;
@@ -174,10 +163,7 @@ export async function getAllCollections(): Promise<Collection[]> {
   // absence from this list as "collection deleted" and resurrect — a partial
   // list would mass-create duplicate collections. An account with zero child
   // collections still returns result:true with an empty items array.
-  const [root, children] = await Promise.all([
-    getRootCollections(),
-    getChildCollections(),
-  ]);
+  const [root, children] = await Promise.all([getRootCollections(), getChildCollections()]);
 
   // Deduplicate by _id
   const seen = new Set<number>();
@@ -194,10 +180,7 @@ export async function getAllCollections(): Promise<Collection[]> {
 }
 
 export async function getCollection(id: number): Promise<Collection> {
-  const response = await apiRequest<RaindropApiResponse<Collection>>(
-    'GET',
-    `/collection/${id}`
-  );
+  const response = await apiRequest<RaindropApiResponse<Collection>>("GET", `/collection/${id}`);
 
   if (!response.result || !response.item) {
     throw new Error(`Failed to get collection ${id}`);
@@ -206,31 +189,18 @@ export async function getCollection(id: number): Promise<Collection> {
   return response.item;
 }
 
-export async function createCollection(
-  data: CreateCollectionData
-): Promise<Collection> {
-  const response = await apiRequest<RaindropApiResponse<Collection>>(
-    'POST',
-    '/collection',
-    data
-  );
+export async function createCollection(data: CreateCollectionData): Promise<Collection> {
+  const response = await apiRequest<RaindropApiResponse<Collection>>("POST", "/collection", data);
 
   if (!response.result || !response.item) {
-    throw new Error('Failed to create collection');
+    throw new Error("Failed to create collection");
   }
 
   return response.item;
 }
 
-export async function updateCollection(
-  id: number,
-  data: UpdateCollectionData
-): Promise<Collection> {
-  const response = await apiRequest<RaindropApiResponse<Collection>>(
-    'PUT',
-    `/collection/${id}`,
-    data
-  );
+export async function updateCollection(id: number, data: UpdateCollectionData): Promise<Collection> {
+  const response = await apiRequest<RaindropApiResponse<Collection>>("PUT", `/collection/${id}`, data);
 
   if (!response.result || !response.item) {
     throw new Error(`Failed to update collection ${id}`);
@@ -240,10 +210,7 @@ export async function updateCollection(
 }
 
 export async function deleteCollection(id: number): Promise<void> {
-  const response = await apiRequest<RaindropApiResponse<Collection>>(
-    'DELETE',
-    `/collection/${id}`
-  );
+  const response = await apiRequest<RaindropApiResponse<Collection>>("DELETE", `/collection/${id}`);
 
   if (!response.result) {
     throw new Error(`Failed to delete collection ${id}`);
@@ -252,15 +219,8 @@ export async function deleteCollection(id: number): Promise<void> {
 
 // ==================== Raindrops API ====================
 
-export async function getRaindrops(
-  collectionId: number,
-  page = 0,
-  perPage = 50
-): Promise<Raindrop[]> {
-  const response = await apiRequest<RaindropsResponse>(
-    'GET',
-    `/raindrops/${collectionId}?page=${page}&perpage=${perPage}`
-  );
+export async function getRaindrops(collectionId: number, page = 0, perPage = 50): Promise<Raindrop[]> {
+  const response = await apiRequest<RaindropsResponse>("GET", `/raindrops/${collectionId}?page=${page}&perpage=${perPage}`);
 
   if (!response.result) {
     throw new Error(`Failed to get raindrops for collection ${collectionId}`);
@@ -269,9 +229,7 @@ export async function getRaindrops(
   return response.items;
 }
 
-export async function getAllRaindropsInCollection(
-  collectionId: number
-): Promise<Raindrop[]> {
+export async function getAllRaindropsInCollection(collectionId: number): Promise<Raindrop[]> {
   const allRaindrops: Raindrop[] = [];
   let page = 0;
   const perPage = 50;
@@ -291,10 +249,7 @@ export async function getAllRaindropsInCollection(
 }
 
 export async function getRaindrop(id: number): Promise<Raindrop> {
-  const response = await apiRequest<RaindropApiResponse<Raindrop>>(
-    'GET',
-    `/raindrop/${id}`
-  );
+  const response = await apiRequest<RaindropApiResponse<Raindrop>>("GET", `/raindrop/${id}`);
 
   if (!response.result || !response.item) {
     throw new Error(`Failed to get raindrop ${id}`);
@@ -303,25 +258,17 @@ export async function getRaindrop(id: number): Promise<Raindrop> {
   return response.item;
 }
 
-export async function createRaindrop(
-  data: CreateRaindropData
-): Promise<Raindrop> {
-  const response = await apiRequest<RaindropApiResponse<Raindrop>>(
-    'POST',
-    '/raindrop',
-    data
-  );
+export async function createRaindrop(data: CreateRaindropData): Promise<Raindrop> {
+  const response = await apiRequest<RaindropApiResponse<Raindrop>>("POST", "/raindrop", data);
 
   if (!response.result || !response.item) {
-    throw new Error('Failed to create raindrop');
+    throw new Error("Failed to create raindrop");
   }
 
   return response.item;
 }
 
-export async function createRaindrops(
-  items: CreateRaindropData[]
-): Promise<Raindrop[]> {
+export async function createRaindrops(items: CreateRaindropData[]): Promise<Raindrop[]> {
   if (items.length === 0) return [];
 
   // Raindrop API allows max 100 items per bulk request
@@ -330,31 +277,20 @@ export async function createRaindrops(
 
   for (let i = 0; i < items.length; i += CHUNK_SIZE) {
     const chunk = items.slice(i, i + CHUNK_SIZE);
-    const response = await apiRequest<{ result: boolean; items: Raindrop[] }>(
-      'POST',
-      '/raindrops',
-      { items: chunk }
-    );
+    const response = await apiRequest<{ result: boolean; items: Raindrop[] }>("POST", "/raindrops", { items: chunk });
 
     if (response.result && response.items) {
       results.push(...response.items);
     } else {
-      logger.error('Bulk create partially failed', response);
+      logger.error("Bulk create partially failed", response);
     }
   }
 
   return results;
 }
 
-export async function updateRaindrop(
-  id: number,
-  data: UpdateRaindropData
-): Promise<Raindrop> {
-  const response = await apiRequest<RaindropApiResponse<Raindrop>>(
-    'PUT',
-    `/raindrop/${id}`,
-    data
-  );
+export async function updateRaindrop(id: number, data: UpdateRaindropData): Promise<Raindrop> {
+  const response = await apiRequest<RaindropApiResponse<Raindrop>>("PUT", `/raindrop/${id}`, data);
 
   if (!response.result || !response.item) {
     throw new Error(`Failed to update raindrop ${id}`);
@@ -364,10 +300,7 @@ export async function updateRaindrop(
 }
 
 export async function deleteRaindrop(id: number): Promise<void> {
-  const response = await apiRequest<RaindropApiResponse<Raindrop>>(
-    'DELETE',
-    `/raindrop/${id}`
-  );
+  const response = await apiRequest<RaindropApiResponse<Raindrop>>("DELETE", `/raindrop/${id}`);
 
   if (!response.result) {
     throw new Error(`Failed to delete raindrop ${id}`);
@@ -384,13 +317,10 @@ export interface User {
 }
 
 export async function getCurrentUser(): Promise<User> {
-  const response = await apiRequest<{ result: boolean; user: User }>(
-    'GET',
-    '/user'
-  );
+  const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user");
 
   if (!response.result || !response.user) {
-    throw new Error('Failed to get current user');
+    throw new Error("Failed to get current user");
   }
 
   return response.user;
@@ -400,5 +330,5 @@ export async function getCurrentUser(): Promise<User> {
 
 export async function logout(): Promise<void> {
   await clearApiToken();
-  logger.info('Logged out from Raindrop.io');
+  logger.info("Logged out from Raindrop.io");
 }
