@@ -5,7 +5,7 @@ The checklist for live verification of the extension in Chrome and Firefox: how 
 ## How to run
 
 - **Proof on both sides.** Every claim needs a proof read back through the browser bookmarks API (`chrome.bookmarks` / `browser.bookmarks`) and the Raindrop API, not the UI alone.
-- **Test data.** Use a Raindrop account made for testing when you can. On any account, create, change and delete only collections with the `AITEST_` prefix and the bookmarks in them, and only your own test folders in the browser test profile: if the account also holds real data, this rule is what keeps a run from changing it. Clean up after a run (`.agents/skills/writing-tests/scripts/raindrop.sh clean`). If a test wipes extension storage (Disconnect), snapshot `chrome.storage.local` first and restore it after.
+- **Test data.** Use a Raindrop account made for testing when you can. On any account, create, change and delete only collections with the `AITEST_` prefix and the bookmarks in them, and only your own test folders in the browser test profile: if the account also holds real data, this rule is what keeps a run from changing it. Clean up after a run (`.agents/skills/writing-tests/scripts/raindrop.sh clean`). If a test wipes extension storage (Disconnect), snapshot it (`storage.local`) first and restore it after.
 - **Token.** How to get the test token and where it is kept: "Test token" in [tooling.md](tooling.md#test-token). Before a run, check the token with `GET /rest/v1/user`: it must answer 200. Never print a token, put it in a report, or put it in a URL. In extension storage the token is the object `api_token` = `{testToken}`, not a string.
 - **Manual sync during a run.** Set `syncInterval=60` and `enabled:false` (`updateSettings`), so the alarm does not take the reconcile lock from a manual `triggerSync`. Turn auto-sync on only in the scenarios about it. After each sync, read `getLogHistory` and the stored sync errors: any error or warning is a finding, even when the end state is right.
 
@@ -13,7 +13,7 @@ The checklist for live verification of the extension in Chrome and Firefox: how 
 
 - The MCP server `chrome-ext` in `.mcp.json` launches an isolated Chrome with `--load-extension=dist/chrome`. If that Chrome ignores the flag, install the build with `install_extension` (path `dist/chrome`); the extension id stays the same and storage is kept. Read the id from `list_extensions` or `chrome://extensions`.
 - Right after `install_extension`, call `reload_extension`: otherwise Chrome can keep running an old copy of the background script.
-- Rebuild, then reload: `npm run build:chrome` → `chrome.developerPrivate.reload('<id>', {})`.
+- Rebuild, then reload: `npm run build:chrome` → `reload_extension`.
 - `options_ui` is embedded in `chrome://extensions` (no standalone tab). For `chrome.*` APIs (bookmarks, storage, `runtime.sendMessage`, `getLogHistory`), drive `popup/popup.html`; it can be selected even when it is not in `list_pages`.
 - **Gotcha:** Chrome's bookmarks side panel does not refresh after the extension moves bookmarks. Trust the `chrome.bookmarks` API or `chrome://bookmarks`, not the panel.
 
@@ -24,7 +24,7 @@ Two ways to drive Firefox:
 - **Way 1, firefox-devtools MCP:** `npm run build:firefox` → `install_extension` (type `path`, value `dist/firefox`) → UUID from `list_extensions` → `new_page` `moz-extension://<UUID>/popup/popup.html` → `evaluate_script`.
   - `install_extension` over an already installed extension with the same id restarts Firefox with a clean profile: the extension, its storage and the bookmarks are gone. Install again and restore the state.
   - `select_page` or `close_page` on a privileged page can crash the MCP session.
-- **Way 2, when the MCP fails:** a Selenium WebDriver script in Node that drives a Firefox with a visible window (not headless). No script is shipped; write one for the run. It needs the `selenium-webdriver` npm package and the `geckodriver` binary. Start geckodriver with the flag `--allow-system-access` and the environment variable `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`: without both, Firefox refuses navigation to `moz-extension://` pages. Pin the extension UUID with the pref `extensions.webextensions.uuids`, then install the build with `driver.installAddon(<zip of dist/firefox>, true)`. Enter the test token in `options/options.html`; run scripts in a second tab with `popup/popup.html`. The profile is temporary: to stop the run, kill only the process whose command line contains `rust_mozprofile`.
+- **Way 2, when the MCP fails:** a Selenium WebDriver script in Node that drives a Firefox with a visible window (not headless). No script is shipped; write one for the run. What it needs: "Prerequisites" in [tooling.md](tooling.md#prerequisites). Start geckodriver with the flag `--allow-system-access` and the environment variable `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`: without both, Firefox refuses navigation to `moz-extension://` pages. Pin the extension UUID with the pref `extensions.webextensions.uuids`, then install the build with `driver.installAddon(<zip of dist/firefox>, true)`. Enter the test token in `options/options.html`; run scripts in a second tab with `popup/popup.html`. The profile is temporary: to stop the run, kill only the process whose command line contains `rust_mozprofile`.
 - Both ways: for Raindrop API proofs, `fetch` from the extension page with the token read from `browser.storage.local` inside the page. Root folder ids: `toolbar_____`, `menu________`, `unfiled_____`, `mobile______`.
 
 ---
@@ -52,9 +52,9 @@ The baseline. After any change, confirm both sides still mirror and nothing drop
 
 What Disconnect resets: `.agents/docs/sync-architecture.md` → "State model".
 
-- [ ] Snapshot `chrome.storage.local` first.
+- [ ] Snapshot extension storage (`storage.local`) first.
 - [ ] With a live mapping (B1→R1) and a token: click **Disconnect** (two-click confirm).
-- [ ] `chrome.storage.local` has no `api_token`, `folder_mappings`, `bookmark_links`; `sync_settings` gone or defaults; no `reconcile_lock` / `sync_stats`.
+- [ ] Extension storage (`storage.local`) has no `api_token`, `folder_mappings`, `bookmark_links`; `sync_settings` gone or defaults; no `reconcile_lock` / `sync_stats`.
 - [ ] Options UI: Current Mappings empty ("No mappings configured"); Enable Sync toggle **off and disabled**; no "read-only" phantom row.
 - [ ] **Data untouched:** browser folders still exist; Raindrop collections still exist via the API.
 - [ ] Reconnect (paste the token) → Current Mappings still empty (the phantom mapping does not return).
@@ -92,13 +92,13 @@ The real multi-device model: neither browser syncs the other directly; Raindrop 
 
 When you touch the left, re-run the right. CORE (§0) is implied for anything in `syncManager` / `reconcile` / `bookmarkListeners`.
 
-| If you change…                                                  | Re-test                                                                                                                                                                                    |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reconcile.ts` (decision tables)                                | §0 CORE in full: every direction (push/pull/delete both ways/rename/resurrect/union) exercises a decision-table row                                                                        |
-| `syncManager.ts` `reconcileAllMappings` / `reconcileFolderTree` | §0 CORE in full (both directions, nested, delete, rename, resurrect, parity, idempotency)                                                                                                  |
-| `bookmarkListeners.ts` (events → debounce)                      | §0 push/delete/move/rename paths + "Move a bookmark into a not-yet-mapped subfolder"; burst (add 3 fast → one pass); disable/disconnect during the debounce window → no post-teardown pass |
-| disconnect / `logout` / `resetLocalState`                       | "Disconnect = blank slate" + reconnect + §0 after reconnect                                                                                                                                |
-| `options.ts` / options UI                                       | connect/disconnect gating, mappings render, settings toggles; §0 add/remove mapping                                                                                                        |
-| `raindropApi.ts` (endpoints / rate limit / auth)                | §0 CORE + token 401 auto-clear; a security review of the diff (token handling, auth, endpoints)                                                                                            |
-| hashing / `normalizeUrl` (`utils/hash`)                         | §0 idempotency (no false updates) + dedup (same URL, different id)                                                                                                                         |
-| storage keys / types                                            | "Disconnect = blank slate" (all keys cleared) + §0                                                                                                                                         |
+| If you change…                                                  | Re-test                                                                                                                                                                               |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reconcile.ts` (decision tables)                                | §0 CORE in full: every direction (push/pull/delete both ways/rename/resurrect/union) exercises a decision-table row                                                                   |
+| `syncManager.ts` `reconcileAllMappings` / `reconcileFolderTree` | §0 CORE in full (both directions, nested, delete, rename, resurrect, parity, idempotency)                                                                                             |
+| `bookmarkListeners.ts` (events → debounce)                      | §0 push/delete/rename paths + "Move a bookmark into a not-yet-mapped subfolder"; burst (add 3 fast → one pass); disable/disconnect during the debounce window → no post-teardown pass |
+| disconnect / `logout` / `resetLocalState`                       | "Disconnect = blank slate" + reconnect + §0 after reconnect                                                                                                                           |
+| `options.ts` / options UI                                       | connect/disconnect gating, mappings render, settings toggles, add/remove mapping                                                                                                      |
+| `raindropApi.ts` (endpoints / rate limit / auth)                | §0 CORE + token 401 auto-clear; a security review of the diff (token handling, auth, endpoints)                                                                                       |
+| hashing / `normalizeUrl` (`utils/hash`)                         | §0 idempotency (no false updates) + dedup (same URL, different id)                                                                                                                    |
+| storage keys / types                                            | "Disconnect = blank slate" (all keys cleared) + §0                                                                                                                                    |

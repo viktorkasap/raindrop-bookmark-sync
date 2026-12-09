@@ -31,12 +31,12 @@ Use Node.js 22: it is pinned in `.nvmrc`, which CI reads, and `package.json` `en
 npm install                  # Install dependencies
 npm run watch:firefox        # Dev build + rebuild on change (also watch:chrome)
 npm run build:firefox        # Production build → dist/firefox (also build:chrome, build:all)
-npm run start:firefox        # Launch browser with the built extension via web-ext
+npm run start:firefox        # Launch browser with the built extension via web-ext (also start:chrome)
 npm run lint                 # web-ext lint against dist/firefox (build first)
 npm test                     # Run Vitest tests once (also test:watch)
 npm run typecheck            # Typecheck with tsc --noEmit
 npm run check                # All CI checks: typecheck, tests, both builds, lint
-npm run package:all          # Build + package both browsers for store submission
+npm run package:all          # Build + package both browsers for store submission (also package:firefox, package:chrome)
 ```
 
 Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment). `npm run typecheck` runs `tsc --noEmit`; webpack builds also surface type errors through `ts-loader`. After changing code, run `npm run build:firefox` (or `:chrome`) to verify it compiles. `npm run check` runs the same checks in the same order as CI (`.github/workflows/ci.yml` calls it). `lint` requires `dist/firefox` to already exist.
@@ -62,7 +62,7 @@ Read the guide before the action named in its condition.
 - [.agents/docs/raindrop-api.md](.agents/docs/raindrop-api.md) — read before changing or calling the Raindrop API client (`src/background/raindropApi.ts`) or anything that talks to `api.raindrop.io`. Gives the HTTP client, rate limiting, retries, token handling, and the bulk helpers to use.
 - [.agents/docs/loop-prevention.md](.agents/docs/loop-prevention.md) — read before changing anything that writes bookmarks or raindrops, the bookmark listeners or their debounce, reconcile decisions, hashing/URL normalization, or listener teardown on disable/disconnect. Gives every loop-prevention defense and its current limitation.
 - [.agents/docs/mv3-service-worker.md](.agents/docs/mv3-service-worker.md) — read before changing the background entry point (`src/background/index.ts`), listener or alarm registration, timers, async message/alarm handlers, or `reconcile_lock`. Gives the Chrome MV3 service-worker constraints and their limitations.
-- [.agents/docs/build-system.md](.agents/docs/build-system.md) — read before changing `webpack.config.js`, the manifests, entry points or copied assets, or before loading the extension into a browser by hand. Gives how the build works per browser and the manual loading steps.
+- [.agents/docs/build-system.md](.agents/docs/build-system.md) — read before changing `webpack.config.js`, the manifests, entry points or copied assets, or before loading the extension into a browser by hand. Gives how the build works per browser and where the manual loading steps are.
 - [docs/tooling.md](docs/tooling.md) — read before writing or running tests of any layer. Gives the prerequisites, the test token setup, the unit, integration and live test layers, where each one's rules live, and the feedback loops (typecheck hook, `web-ext lint`, review checklist).
 - [docs/test-scenarios.md](docs/test-scenarios.md) — read before a live run in Chrome or Firefox, and before finishing any code change. Gives how to drive each browser, the §0 CORE and feature scenarios, and the "change → re-test" map.
 - [docs/pr-review.md](docs/pr-review.md) — read before reviewing or verifying a pull request. Gives the order of checks, their boundaries, and the report format.

@@ -25,7 +25,9 @@ Steps go from cheap to expensive. A failed step is a finding and the review cont
 
 Check the PR head merged with the target branch, not the PR head alone.
 
+- If the head commit is not in the local repository, fetch it first: `git fetch origin pull/<N>/head`.
 - Use a separate worktree and leave the main checkout alone: `git worktree add --detach .tmp/pr<N>-test <SHA>`, then inside it `git merge --no-commit --no-ff origin/<target branch>`.
+- A new worktree has no `node_modules`: run `npm ci` inside it before step 2.
 - A merge conflict is a finding; then check the PR head as it is and say so in the report.
 
 ### 2. Mechanical checks on the merged code

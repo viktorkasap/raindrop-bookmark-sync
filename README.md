@@ -108,16 +108,7 @@ listed separately in Current Mappings.
 
 ## Development
 
-```bash
-npm install              # Install dependencies
-npm run watch:firefox    # Watch mode for Firefox
-npm run watch:chrome     # Watch mode for Chrome
-npm run start:firefox    # Run Firefox with extension
-npm run start:chrome     # Run Chrome with extension
-npm run build:all        # Build for both browsers
-npm run lint             # Lint extension
-npm run package:all      # Package for store submission
-```
+The required Node.js version and the development commands are listed under "Commands" in [AGENTS.md](AGENTS.md#commands).
 
 ## Permissions
 

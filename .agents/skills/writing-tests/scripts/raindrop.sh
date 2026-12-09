@@ -10,7 +10,8 @@ set -uo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
 PREFIX="AITEST_"
-TOKEN=$(grep -m1 '^RAINDROP_TEST_TOKEN=' "$ROOT/.env" 2>/dev/null | cut -d= -f2- | tr -d "'")
+case "${1:-}" in tree|seed|clean) ;; *) echo "usage: $0 {tree|seed|clean}" >&2; exit 1 ;; esac
+TOKEN=$(grep -m1 '^RAINDROP_TEST_TOKEN=' "$ROOT/.env" 2>/dev/null | cut -d= -f2- | tr -d "'\"")
 [ -z "$TOKEN" ] && { echo "no test token found" >&2; exit 1; }
 API="https://api.raindrop.io/rest/v1"
 
@@ -99,5 +100,4 @@ case "${1:-}" in
   tree)  cmd_tree ;;
   seed)  cmd_seed ;;
   clean) cmd_clean ;;
-  *) echo "usage: $0 {tree|seed|clean}" >&2; exit 1 ;;
 esac

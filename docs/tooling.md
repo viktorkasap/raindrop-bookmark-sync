@@ -8,6 +8,8 @@ The project's test layers and feedback loops: what each one needs on the machine
 - **`python3`:** the typecheck hook (see "Feedback loops") reads the edited file's path with it; without `python3` the hook silently does nothing. `raindrop.sh` also parses API responses with it.
 - **`curl`:** `raindrop.sh` calls the Raindrop API with it.
 - **Google Chrome and Firefox, installed:** live E2E runs; the MCP servers in `.mcp.json` start them.
+- **`npx` and network access:** only for live runs through the MCP servers; `.mcp.json` starts each one with `npx -y <package>@latest`, which fetches the package.
+- **The `selenium-webdriver` npm package and the `geckodriver` binary:** only for Firefox "Way 2" in [test-scenarios.md](test-scenarios.md#firefox).
 - **A build of the code under test** before a live run: `npm run build:chrome` (`dist/chrome`) and `npm run build:firefox` (`dist/firefox`).
 - **A Raindrop test token** in `.env`: the integration script and live runs; see "Test token".
 

@@ -1,6 +1,6 @@
 # Build system and manual loading
 
-How the webpack build produces each browser's extension and how to load a build into a browser by hand. The npm commands themselves are listed in the entry file, `AGENTS.md` → "Commands"; background-runtime constraints are not here.
+How the webpack build produces each browser's extension and where the steps to load a build into a browser by hand are. The npm commands themselves are listed in the entry file, `AGENTS.md` → "Commands"; background-runtime constraints are not here.
 
 ## Build
 
@@ -8,4 +8,4 @@ How the webpack build produces each browser's extension and how to load a build 
 
 ## Manual loading
 
-To load manually: Firefox → `about:debugging` → Load Temporary Add-on → `dist/firefox/manifest.json`; Chrome → `chrome://extensions` → Load unpacked → `dist/chrome/`.
+To load a build by hand, follow step 4 of "Manual Installation (Development)" in [README.md](../../README.md#manual-installation-development).
