@@ -26,24 +26,13 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npx tsc --noEmit -p tsconfig.json
-
-      - name: Unit tests
-        run: npm test
-
-      - name: Build Firefox
-        run: npm run build:firefox
-
-      - name: Build Chrome
-        run: npm run build:chrome
-
-      # web-ext lint reads dist/firefox, so it runs after the Firefox build.
-      - name: Lint the Firefox build
-        run: npm run lint
+      # Typecheck, unit tests, both builds, then web-ext lint on the Firefox
+      # build. The steps and their order are defined in package.json.
+      - name: Run all checks
+        run: npm run check
