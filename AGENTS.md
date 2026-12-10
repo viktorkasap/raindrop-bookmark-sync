@@ -51,7 +51,8 @@ Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment)
 
 ## Critical boundaries
 
-- **Public issues:** issues are public. Before creating, editing or commenting on one, write the text by "Issues" and "Security vulnerabilities" in [CONTRIBUTING.md](CONTRIBUTING.md), show the user the draft, and publish only after the user says yes.
+- **Text on GitHub:** whatever is posted on GitHub is public. Before publishing or editing any text there on the user's behalf (issue, pull request, comment or review), write it by "Text on GitHub" and "Security vulnerabilities" in [CONTRIBUTING.md](CONTRIBUTING.md), show the user the draft, and publish only after the user says yes.
+- **English in public:** everything an agent writes into this repository or onto GitHub (code, code comments, documents, commit messages, issues, pull requests, comments, reviews) is in English, whatever language the chat uses (maintainer's decision 2026-12-09).
 - **One source of truth:** one instruction or fact lives in one document. When you write or edit documentation or instructions, link to that document, or to the part of it you need, and never duplicate it.
 - **Loop prevention:** all loop-prevention defenses must be preserved when editing sync code. The defenses and their limitations are in [loop-prevention.md](.agents/docs/loop-prevention.md).
 
@@ -67,5 +68,5 @@ Read the guide before the action named in its condition.
 - [docs/tooling.md](docs/tooling.md) — read before writing or running tests of any layer. Gives the prerequisites, the test token setup, the unit, integration and live test layers, where each one's rules live, and the feedback loops (typecheck hook, `web-ext lint`, review checklist).
 - [docs/test-scenarios.md](docs/test-scenarios.md) — read before a live run in Chrome or Firefox, and before finishing any code change. Gives how to drive each browser, the §0 CORE and feature scenarios, and the "change → re-test" map.
 - [docs/pr-review.md](docs/pr-review.md) — read before reviewing or verifying a pull request. Gives the order of checks, their boundaries, and the report format.
-- [CONTRIBUTING.md](CONTRIBUTING.md) — read before filing a task or defect, opening a pull request, or merging one. Gives what becomes an issue, where vulnerabilities go, the path from issue to release, and who approves.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — read before writing anything on GitHub, filing a task or defect, or merging a pull request. Gives how public text is written, what becomes an issue, where vulnerabilities go, the path from issue to release, and who approves.
 - [docs/agents/](docs/agents/) — read before a skill publishes to or reads the issue tracker, applies a triage label, or reads domain docs (glossary, ADRs). Gives the tracker commands ([issue-tracker.md](docs/agents/issue-tracker.md)), the triage label strings ([triage-labels.md](docs/agents/triage-labels.md)) and the domain-docs layout ([domain.md](docs/agents/domain.md)).

@@ -1,12 +1,14 @@
 # Contributing
 
-How work goes in this project: where tasks live, how a change reaches a release, and who approves it. For people and AI agents. Setup, commands, code conventions and test procedures are in the documents linked from here, not in this file.
+How work goes in this project: what is written on GitHub, where tasks live, how a change reaches a release, and who approves it. For people and AI agents. Setup, commands, code conventions and test procedures are in the documents linked from here, not in this file.
+
+## Text on GitHub
+
+An issue, pull request, comment or review says what is wrong, what to do or what changed, and why. It does not carry the discussion that led there: no decision history, quotes or work log.
 
 ## Issues
 
 Known code defects and tasks that are ready to work on live in [GitHub Issues](https://github.com/viktorkasap/raindrop-bookmark-sync/issues). Do not add a bug list or task list to the repository.
-
-An issue says what is wrong or what to do, and why. It does not carry the discussion that led there: no decision history, quotes or work log.
 
 Not issues: raw ideas, plans, drafts and personal status notes. Their author keeps them outside the repository.
 

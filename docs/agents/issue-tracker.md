@@ -4,8 +4,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 ## Before publishing
 
-- What belongs in an issue and how to write it: "Issues" in [CONTRIBUTING.md](../../CONTRIBUTING.md). It applies to specs and tickets that a skill publishes.
-- The draft approval rule is "Public issues" under "Critical boundaries" in [AGENTS.md](../../AGENTS.md).
+- What belongs in an issue and how to write it: "Text on GitHub" and "Issues" in [CONTRIBUTING.md](../../CONTRIBUTING.md). They apply to specs and tickets that a skill publishes.
+- The draft approval rule is "Text on GitHub" under "Critical boundaries" in [AGENTS.md](../../AGENTS.md).
 
 ## Conventions
 
