@@ -24,6 +24,7 @@ Do not open a public issue for a vulnerability. Report it privately: [Report a v
 4. Open the pull request and name the issue in it.
 5. Checks: CI must pass; the review follows [docs/pr-review.md](docs/pr-review.md).
 6. Merge: see "Who approves" below.
+7. Close the issue after the fix is released to `main`. A merge into `develop` leaves it open.
 
 ## Who approves
 
