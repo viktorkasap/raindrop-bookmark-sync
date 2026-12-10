@@ -4,7 +4,7 @@ How work goes in this project: where tasks live, how a change reaches a release,
 
 ## Issues
 
-Known code defects and tasks that are ready to work on live in [GitHub Issues](https://github.com/viktorkasap/raindrop-bookmark-sync/issues). The repository keeps no separate list of bugs or tasks.
+Known code defects and tasks that are ready to work on live in [GitHub Issues](https://github.com/viktorkasap/raindrop-bookmark-sync/issues). Do not add a bug list or task list to the repository.
 
 An issue says what is wrong or what to do, and why. It does not carry the discussion that led there: no decision history, quotes or work log.
 
@@ -19,11 +19,11 @@ Do not open a public issue for a vulnerability. Report it privately: [Report a v
 ## From an issue to a release
 
 1. Take an issue.
-2. Branch from `develop`; branch names and the release flow are in "Branching workflow" in [AGENTS.md](AGENTS.md).
+2. Create the branch as described in "Branching workflow" in [AGENTS.md](AGENTS.md); it also gives the release flow.
 3. Make the change. Setup and commands: "Commands" in [AGENTS.md](AGENTS.md); tests: [docs/tooling.md](docs/tooling.md) and [docs/test-scenarios.md](docs/test-scenarios.md).
-4. Open a pull request into `develop` and name the issue in it.
+4. Open the pull request and name the issue in it.
 5. Checks: CI must pass; the review follows [docs/pr-review.md](docs/pr-review.md).
-6. The maintainer approves and merges.
+6. Merge: see "Who approves" below.
 
 ## Who approves
 

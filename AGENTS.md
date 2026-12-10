@@ -51,7 +51,7 @@ Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment)
 
 ## Critical boundaries
 
-- **Public issues:** issues are public. Before creating, editing or commenting on one, write the text by "Issues" in [CONTRIBUTING.md](CONTRIBUTING.md), show the user the draft, and publish only after the user says yes. Vulnerabilities never go into a public issue.
+- **Public issues:** issues are public. Before creating, editing or commenting on one, write the text by "Issues" and "Security vulnerabilities" in [CONTRIBUTING.md](CONTRIBUTING.md), show the user the draft, and publish only after the user says yes.
 - **One source of truth:** one instruction or fact lives in one document. When you write or edit documentation or instructions, link to that document, or to the part of it you need, and never duplicate it.
 - **Loop prevention:** all loop-prevention defenses must be preserved when editing sync code. The defenses and their limitations are in [loop-prevention.md](.agents/docs/loop-prevention.md).
 

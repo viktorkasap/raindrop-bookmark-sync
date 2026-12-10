@@ -21,7 +21,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
-File issues for this project only into its own GitHub repository (from a fork: the upstream one), never into `mattpocock/skills` (the repo these skills come from). Before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
+File issues for this project only into its own GitHub repository (from a fork: the upstream one), never into `mattpocock/skills` (the repo these skills come from). Before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner`; if it is not `viktorkasap/raindrop-bookmark-sync`, pass `-R viktorkasap/raindrop-bookmark-sync`.
 
 ## Pull requests as a triage surface
 
