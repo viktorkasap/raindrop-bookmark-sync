@@ -20,7 +20,7 @@ All development work in this project goes through Matt Pocock's skills. Skills l
 
 - Before choosing a step, read `.agents/skills/ask-matt/SKILL.md`: it is the map of the flows and says which skill fits the situation. Before stating what a skill does or skipping a step, read that skill's `SKILL.md`.
 - Follow the chosen skill as written. Do not add, drop, or reorder steps on your own; when a skill leaves a choice open, ask the user.
-- Issues and specs live in GitHub Issues; [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) tells the skills how to use it.
+- Before a skill uses the issue tracker, read [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 - Unit tests are written test-first with the `tdd` skill. Before writing or editing any `*.test.ts`, read the project skill `writing-tests` (Vitest specifics, mocking `webextension-polyfill`/`raindropApi` at the boundary, this repo's bug classes). Never hit the network in a unit test.
 
 ## Commands
