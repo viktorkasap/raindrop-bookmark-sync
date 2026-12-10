@@ -10,9 +10,9 @@ Integration-branch model (simplified git-flow):
 
 - `main` — release branch. Always stable. Only receives merges from `develop`, **squashed**, after the extension is tested in a browser. Store builds are cut from here.
 - `develop` — integration branch. Feature branches merge here (regular merge, history preserved) and are tested together.
-- `feature/NNN-name` — one per task, branched from `develop`, named after the task it implements (`NNN` is the task's number in the developer's own issue tracker). Merged into `develop`, then deleted.
+- `feature/NNN-name` — one per task, branched from `develop`, named after the task it implements (`NNN` is the GitHub issue number). Merged into `develop` through a pull request, then deleted.
 
-Per-task flow: `git switch develop` → `git switch -c feature/NNN-name` → work → merge into `develop` → test in browser → (when `develop` is stable) squash-merge `develop` into `main`. Never commit directly to `main`. Commit/push only when the user asks.
+Per-task flow: `git switch develop` → `git switch -c feature/NNN-name` → work → pull request into `develop` → the maintainer merges it ("Who approves" in [CONTRIBUTING.md](CONTRIBUTING.md)) → test in browser → (when `develop` is stable) squash-merge `develop` into `main`. Never commit directly to `main`. Commit/push only when the user asks.
 
 ## Development flow
 
@@ -20,7 +20,7 @@ All development work in this project goes through Matt Pocock's skills. Skills l
 
 - Before choosing a step, read `.agents/skills/ask-matt/SKILL.md`: it is the map of the flows and says which skill fits the situation. Before stating what a skill does or skipping a step, read that skill's `SKILL.md`.
 - Follow the chosen skill as written. Do not add, drop, or reorder steps on your own; when a skill leaves a choice open, ask the user.
-- The issue tracker is per developer and is not configured in this repository. When a skill needs it and neither the user's instructions nor a local `docs/agents/issue-tracker.md` say where it is, ask the user; the user can run the `setup-matt-pocock-skills` skill once to set it up. That skill writes `docs/agents/issue-tracker.md` and an `## Agent skills` block into `CLAUDE.md` (a symlink to this file): both are the developer's local configuration, never committed.
+- Before a skill uses the issue tracker, read [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 - Unit tests are written test-first with the `tdd` skill. Before writing or editing any `*.test.ts`, read the project skill `writing-tests` (Vitest specifics, mocking `webextension-polyfill`/`raindropApi` at the boundary, this repo's bug classes). Never hit the network in a unit test.
 
 ## Commands
@@ -51,6 +51,8 @@ Run `npm test` for the Vitest suite (`vitest.config.ts` uses a Node environment)
 
 ## Critical boundaries
 
+- **Text on GitHub:** whatever is posted on GitHub is public. Before publishing or editing any text there on the user's behalf (issue, pull request, comment or review), write it by "Text on GitHub" and "Security vulnerabilities" in [CONTRIBUTING.md](CONTRIBUTING.md), show the user the draft, and publish only after the user says yes.
+- **English in public:** everything an agent writes into this repository or onto GitHub (code, code comments, documents, commit messages, issues, pull requests, comments, reviews) is in English, whatever language the chat uses (maintainer's decision 2026-12-09).
 - **One source of truth:** one instruction or fact lives in one document. When you write or edit documentation or instructions, link to that document, or to the part of it you need, and never duplicate it.
 - **Loop prevention:** all loop-prevention defenses must be preserved when editing sync code. The defenses and their limitations are in [loop-prevention.md](.agents/docs/loop-prevention.md).
 
@@ -66,4 +68,5 @@ Read the guide before the action named in its condition.
 - [docs/tooling.md](docs/tooling.md) — read before writing or running tests of any layer. Gives the prerequisites, the test token setup, the unit, integration and live test layers, where each one's rules live, and the feedback loops (typecheck hook, `web-ext lint`, review checklist).
 - [docs/test-scenarios.md](docs/test-scenarios.md) — read before a live run in Chrome or Firefox, and before finishing any code change. Gives how to drive each browser, the §0 CORE and feature scenarios, and the "change → re-test" map.
 - [docs/pr-review.md](docs/pr-review.md) — read before reviewing or verifying a pull request. Gives the order of checks, their boundaries, and the report format.
-- [docs/agents/](docs/agents/) — read before a skill applies a triage label or reads domain docs (glossary, ADRs). Gives the triage label strings ([triage-labels.md](docs/agents/triage-labels.md)) and the domain-docs layout ([domain.md](docs/agents/domain.md)).
+- [CONTRIBUTING.md](CONTRIBUTING.md) — read before writing anything on GitHub, filing a task or defect, or merging a pull request. Gives how public text is written, what becomes an issue, where vulnerabilities go, the path from issue to release, and who approves.
+- [docs/agents/](docs/agents/) — read before a skill publishes to or reads the issue tracker, applies a triage label, or reads domain docs (glossary, ADRs). Gives the tracker commands ([issue-tracker.md](docs/agents/issue-tracker.md)), the triage label strings ([triage-labels.md](docs/agents/triage-labels.md)) and the domain-docs layout ([domain.md](docs/agents/domain.md)).

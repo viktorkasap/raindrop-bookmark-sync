@@ -1,6 +1,6 @@
 # Triage Labels
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the label strings to use in the issue tracker. The tracker is per developer: see "Development flow" in `AGENTS.md`.
+The skills speak in terms of five canonical triage roles. This file maps those roles to the label strings to use in the issue tracker. The tracker is described in [issue-tracker.md](issue-tracker.md).
 
 | Label in mattpocock/skills | Label in the tracker | Meaning                                  |
 | -------------------------- | -------------------- | ---------------------------------------- |
