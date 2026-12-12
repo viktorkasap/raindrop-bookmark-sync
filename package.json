@@ -2,6 +2,9 @@
   "name": "raindrop-bookmark-sync",
   "version": "1.1.2",
   "description": "Two-way sync between Firefox bookmarks and Raindrop.io",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build:firefox": "webpack --mode production --env browser=firefox",
     "build:chrome": "webpack --mode production --env browser=chrome",
@@ -15,14 +18,20 @@
     "package:chrome": "web-ext build --source-dir=dist/chrome --overwrite-dest --artifacts-dir=web-ext-artifacts/chrome",
     "package:all": "npm run build:all && npm run package:firefox && npm run package:chrome",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check": "npm run typecheck && npm test && npm run build:firefox && npm run build:chrome && npm run lint",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@types/webextension-polyfill": "^0.12.4",
     "copy-webpack-plugin": "^12.0.2",
     "css-loader": "^6.10.0",
     "html-webpack-plugin": "^5.6.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.4.0",
     "mini-css-extract-plugin": "^2.8.0",
+    "prettier": "^3.10.2",
     "ts-loader": "^9.5.1",
     "typescript": "^5.3.3",
     "vitest": "^4.1.9",

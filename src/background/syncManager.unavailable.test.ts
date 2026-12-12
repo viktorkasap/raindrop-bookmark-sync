@@ -1,0 +1,160 @@
+// Deletion safety when an item moved into a mapping whose side cannot be read.
+// Boundary mocks: webextension-polyfill + raindropApi.
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { FolderMapping, BookmarkLink } from "../types/storage";
+import type { Collection, Raindrop } from "../types/raindrop";
+import { STORAGE_KEYS, DEFAULT_SYNC_SETTINGS } from "../types/storage";
+import { computeBookmarkHash } from "../utils/hash";
+
+const { store, browserMock, api } = vi.hoisted(() => {
+  const store: Record<string, unknown> = {};
+  const browserMock = {
+    storage: {
+      local: {
+        get: vi.fn(),
+        set: vi.fn(),
+        remove: vi.fn(),
+      },
+    },
+    bookmarks: {
+      get: vi.fn(),
+      getChildren: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      move: vi.fn(),
+      remove: vi.fn(),
+      removeTree: vi.fn(),
+    },
+  };
+  const api = {
+    getAllCollections: vi.fn(),
+    getAllRaindropsInCollection: vi.fn(),
+    createRaindrops: vi.fn(),
+    createCollection: vi.fn(),
+    updateRaindrop: vi.fn(),
+    deleteRaindrop: vi.fn(),
+    deleteCollection: vi.fn(),
+    getCollection: vi.fn(),
+    getCurrentUser: vi.fn(),
+  };
+  return { store, browserMock, api };
+});
+
+vi.mock("webextension-polyfill", () => ({ default: browserMock }));
+vi.mock("./raindropApi", () => api);
+
+import { reconcileAllMappings } from "./syncManager";
+
+const URL = "https://example.com/";
+const TITLE = "Example";
+
+function mapping(id: string, firefoxFolderId: string, raindropCollectionId: number): FolderMapping {
+  return {
+    id,
+    firefoxFolderId,
+    raindropCollectionId,
+    folderName: id,
+    raindropCollectionName: id,
+    depth: 0,
+    lastSync: 0,
+  };
+}
+
+// Synced baseline: the pair lives in mapping "source".
+const link: BookmarkLink = {
+  id: "l1",
+  firefoxId: "bm-1",
+  raindropId: 7,
+  url: URL,
+  title: TITLE,
+  lastModified: 0,
+  contentHash: computeBookmarkHash(URL, TITLE),
+  syncStatus: "synced",
+  mappingId: "source",
+};
+
+// Where each side of the pair currently is.
+function pairLocation(browserFolderId: string, collectionId: number): void {
+  browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) =>
+    folderId === browserFolderId ? [{ id: "bm-1", title: TITLE, url: URL, parentId: folderId }] : []
+  );
+  api.getAllRaindropsInCollection.mockImplementation(async (id: number) =>
+    id === collectionId ? [{ _id: 7, link: URL, title: TITLE, collection: { $id: id } } as unknown as Raindrop] : []
+  );
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  browserMock.storage.local.get.mockImplementation(async (key: string) => (key in store ? { [key]: store[key] } : {}));
+  browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
+    Object.assign(store, items);
+  });
+  browserMock.storage.local.remove.mockImplementation(async (key: string) => {
+    delete store[key];
+  });
+  browserMock.bookmarks.get.mockImplementation(async (id: string) => [{ id, title: "x" }]);
+  api.getAllCollections.mockResolvedValue([
+    { _id: 42, title: "source", parent: null },
+    { _id: 43, title: "target", parent: null },
+  ] as unknown as Collection[]);
+
+  for (const key of Object.keys(store)) delete store[key];
+  store[STORAGE_KEYS.SYNC_SETTINGS] = { ...DEFAULT_SYNC_SETTINGS, enabled: true };
+  store[STORAGE_KEYS.FOLDER_MAPPINGS] = [mapping("source", "folder-source", 42), mapping("target", "folder-target", 43)];
+  store[STORAGE_KEYS.BOOKMARK_LINKS] = [link];
+});
+
+describe("raindrop moved into another mapped collection", () => {
+  beforeEach(() => pairLocation("folder-source", 43));
+
+  it("moves the bookmark when the target collection loads", async () => {
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.move).toHaveBeenCalledWith("bm-1", { parentId: "folder-target" });
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(result.deletedInBrowser).toBe(0);
+  });
+
+  // Known defect (issue #14): expected to fail until fixed, then drop `.fails`.
+  it.fails("deletes nothing when the target collection fails to load", async () => {
+    const load = api.getAllRaindropsInCollection.getMockImplementation()!;
+    api.getAllRaindropsInCollection.mockImplementation(async (id: number) => {
+      if (id === 43) throw new Error("network error");
+      return load(id);
+    });
+
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(result.deletedInBrowser).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+});
+
+describe("bookmark moved into another mapped folder", () => {
+  beforeEach(() => pairLocation("folder-target", 42));
+
+  it("moves the raindrop when the target folder is readable", async () => {
+    const result = await reconcileAllMappings();
+
+    expect(api.updateRaindrop).toHaveBeenCalledWith(7, { link: URL, title: TITLE, collection: { $id: 43 } });
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(result.deletedInRaindrop).toBe(0);
+  });
+
+  // Known defect (issue #14): expected to fail until fixed, then drop `.fails`.
+  it.fails("deletes nothing when the target folder cannot be read", async () => {
+    const read = browserMock.bookmarks.getChildren.getMockImplementation()!;
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
+      if (folderId === "folder-target") throw new Error("read error");
+      return read(folderId);
+    });
+
+    const result = await reconcileAllMappings();
+
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(result.deletedInRaindrop).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+});

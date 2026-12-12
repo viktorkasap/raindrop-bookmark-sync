@@ -44,7 +44,7 @@ export interface BookmarkLink {
   title: string;
   lastModified: number; // timestamp
   contentHash: string; // for change detection
-  syncStatus: 'synced' | 'pending' | 'conflict' | 'error';
+  syncStatus: "synced" | "pending" | "conflict" | "error";
   mappingId: string; // reference to FolderMapping
   errorMessage?: string;
 }
@@ -52,17 +52,17 @@ export interface BookmarkLink {
 export interface SyncStats {
   totalSynced: number;
   lastSyncTime: number;
-  lastSyncStatus: 'success' | 'partial' | 'failed' | 'never';
+  lastSyncStatus: "success" | "partial" | "failed" | "never";
 }
 
-// Which reconcile operation an error came from (task 015). Closed set so a
+// Which reconcile operation an error came from. Closed set so a
 // typo can't ship and the UI can rely on the values.
 export type SyncErrorType =
-  | 'folder' // syncing the folder ↔ collection tree
-  | 'fetch' // reading a collection's raindrops
-  | 'sync' // reconciling a linked bookmark (push/pull/delete)
-  | 'create' // creating a bookmark or raindrop
-  | 'connection'; // the whole pass aborted (offline / server down / bad token)
+  | "folder" // syncing the folder ↔ collection tree
+  | "fetch" // reading a collection's raindrops
+  | "sync" // reconciling a linked bookmark (push/pull/delete)
+  | "create" // creating a bookmark or raindrop
+  | "connection"; // the whole pass aborted (offline / server down / bad token)
 
 // One error from the last reconcile pass, shown in the Options errors panel as
 // "type — message". `message` is the human-readable description. Replaced
@@ -74,12 +74,12 @@ export interface SyncErrorEntry {
 
 // Storage keys
 export const STORAGE_KEYS = {
-  API_TOKEN: 'api_token',
-  SYNC_SETTINGS: 'sync_settings',
-  FOLDER_MAPPINGS: 'folder_mappings',
-  BOOKMARK_LINKS: 'bookmark_links',
-  SYNC_STATS: 'sync_stats',
-  SYNC_ERRORS: 'sync_errors',
+  API_TOKEN: "api_token",
+  SYNC_SETTINGS: "sync_settings",
+  FOLDER_MAPPINGS: "folder_mappings",
+  BOOKMARK_LINKS: "bookmark_links",
+  SYNC_STATS: "sync_stats",
+  SYNC_ERRORS: "sync_errors",
 } as const;
 
 // Default values
@@ -94,5 +94,5 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
 export const DEFAULT_SYNC_STATS: SyncStats = {
   totalSynced: 0,
   lastSyncTime: 0,
-  lastSyncStatus: 'never',
+  lastSyncStatus: "never",
 };

@@ -1,0 +1,3 @@
+# Installed skills are vendored: reformatting them would break the hashes in skills-lock.json.
+.agents/skills/
+skills-lock.json

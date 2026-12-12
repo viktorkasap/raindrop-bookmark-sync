@@ -7,7 +7,7 @@
 // wiring lives in options.ts. Kept DOM-free so it is unit-testable under the
 // node test environment.
 
-import { STORAGE_KEYS } from '../types/storage';
+import { STORAGE_KEYS } from "../types/storage";
 
 /** Which Options sections need reloading after a storage.local change. */
 export interface OptionsReloadPlan {
@@ -17,7 +17,7 @@ export interface OptionsReloadPlan {
   settings: boolean;
   /** Stats counters (derive from sync_stats). */
   stats: boolean;
-  /** The sync errors panel (derives from sync_errors, task 015). */
+  /** The sync errors panel (derives from sync_errors). */
   errors: boolean;
 }
 
@@ -26,9 +26,7 @@ export interface OptionsReloadPlan {
  * re-rendered. `bookmark_links` and `api_token` intentionally trigger nothing —
  * they are not surfaced in this UI.
  */
-export function storageChangeReloads(
-  changes: Record<string, unknown>
-): OptionsReloadPlan {
+export function storageChangeReloads(changes: Record<string, unknown>): OptionsReloadPlan {
   return {
     mappings: STORAGE_KEYS.FOLDER_MAPPINGS in changes,
     settings: STORAGE_KEYS.SYNC_SETTINGS in changes,

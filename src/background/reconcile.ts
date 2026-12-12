@@ -1,4 +1,4 @@
-// Three-way reconcile decisions (task 014). Pure — no IO, no browser API.
+// Three-way reconcile decisions. Pure — no IO, no browser API.
 //
 // baseline = what both sides looked like after the last successful sync:
 //   bookmark → BookmarkLink.contentHash + BookmarkLink.mappingId
@@ -7,9 +7,9 @@
 // direction. Both changed → conflict → Raindrop wins. No baseline is handled
 // by the caller (create/adopt, never delete).
 
-import type { OrderState } from '../types/storage';
-import type { Raindrop } from '../types/raindrop';
-import { normalizeBookmarkTitle, normalizeUrl } from '../utils/hash';
+import type { OrderState } from "../types/storage";
+import type { Raindrop } from "../types/raindrop";
+import { normalizeBookmarkTitle, normalizeUrl } from "../utils/hash";
 
 export interface BookmarkSnapshot {
   /** computeBookmarkHash / computeRaindropHash over url+title */
@@ -19,56 +19,51 @@ export interface BookmarkSnapshot {
 }
 
 export type BookmarkAction =
-  | 'none'
-  | 'push-update' // browser → Raindrop (content and/or collection move)
-  | 'pull-update' // Raindrop → browser (content/move; caller recreates if browser side is gone)
-  | 'delete-in-raindrop' // deleted in browser, Raindrop untouched since baseline
-  | 'delete-in-browser' // deleted in Raindrop → Raindrop wins even against a browser edit
-  | 'drop-link'; // gone on both sides — forget the link
+  | "none"
+  | "push-update" // browser → Raindrop (content and/or collection move)
+  | "pull-update" // Raindrop → browser (content/move; caller recreates if browser side is gone)
+  | "delete-in-raindrop" // deleted in browser, Raindrop untouched since baseline
+  | "delete-in-browser" // deleted in Raindrop → Raindrop wins even against a browser edit
+  | "drop-link"; // gone on both sides — forget the link
 
 export function decideBookmarkAction(
   base: BookmarkSnapshot,
   browserSide: BookmarkSnapshot | null,
   raindropSide: BookmarkSnapshot | null
 ): BookmarkAction {
-  const changed = (s: BookmarkSnapshot): boolean =>
-    s.hash !== base.hash || s.mappingId !== base.mappingId;
+  const changed = (s: BookmarkSnapshot): boolean => s.hash !== base.hash || s.mappingId !== base.mappingId;
 
   if (browserSide && raindropSide) {
     const b = changed(browserSide);
     const r = changed(raindropSide);
-    if (!b && !r) return 'none';
-    if (b && !r) return 'push-update';
-    return 'pull-update'; // r alone, or both changed (conflict → Raindrop wins)
+    if (!b && !r) return "none";
+    if (b && !r) return "push-update";
+    return "pull-update"; // r alone, or both changed (conflict → Raindrop wins)
   }
   if (!browserSide && raindropSide) {
     // Deleted in the browser. An untouched raindrop follows the deletion; an
     // edited one is a delete-vs-edit conflict → Raindrop wins → resurrect.
-    return changed(raindropSide) ? 'pull-update' : 'delete-in-raindrop';
+    return changed(raindropSide) ? "pull-update" : "delete-in-raindrop";
   }
   if (browserSide && !raindropSide) {
     // Deleted in Raindrop → Raindrop wins, even if the browser copy was edited.
-    return 'delete-in-browser';
+    return "delete-in-browser";
   }
-  return 'drop-link';
+  return "drop-link";
 }
 
-// Name comparison for folder↔collection sync: case-insensitive, trimmed
-// (grilling decision #1). Case/whitespace drift is not a rename.
+// Name comparison for folder↔collection sync: case-insensitive, trimmed.
+// Case/whitespace drift is not a rename.
 export function namesMatch(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-export type RenameAction = 'none' | 'push-rename' | 'pull-rename';
+export type RenameAction = "none" | "push-rename" | "pull-rename";
 
-export function decideRenameAction(
-  baseName: string,
-  browserName: string,
-  raindropName: string
-): RenameAction {
-  if (!namesMatch(raindropName, baseName)) return 'pull-rename'; // alone or conflict → Raindrop wins
-  if (!namesMatch(browserName, baseName)) return 'push-rename';
-  return 'none';
+export function decideRenameAction(baseName: string, browserName: string, raindropName: string): RenameAction {
+  if (!namesMatch(raindropName, baseName)) return "pull-rename"; // alone or conflict → Raindrop wins
+  if (!namesMatch(browserName, baseName)) return "push-rename";
+  return "none";
 }
 
 function groupByUrl<T>(items: T[], urlOf: (item: T) => string): Map<string, T[]> {
@@ -112,9 +107,7 @@ export function matchBookmarkPairs(
     for (const bookmark of group) {
       if (matches.has(bookmark.id)) continue;
       const title = normalizeBookmarkTitle(bookmark.url, bookmark.title);
-      const match = Array.from(available.values()).find(
-        (raindrop) => normalizeBookmarkTitle(raindrop.link, raindrop.title) === title
-      );
+      const match = Array.from(available.values()).find((raindrop) => normalizeBookmarkTitle(raindrop.link, raindrop.title) === title);
       if (!match) continue;
       matches.set(bookmark.id, match);
       available.delete(match._id);
@@ -158,9 +151,7 @@ export function decideOrder(
       // placement. A bookmark added while order sync was off stays in its
       // browser position when both sides already contain it.
       const remoteIds = new Set(r);
-      const browserPlacements = b.filter((id) =>
-        baselineIds.has(id) || !movedIntoMapping.has(id) || !remoteIds.has(id)
-      );
+      const browserPlacements = b.filter((id) => baselineIds.has(id) || !movedIntoMapping.has(id) || !remoteIds.has(id));
       preferred = insertRemoteOnlyItems(browserPlacements, r);
     }
   }
@@ -193,7 +184,7 @@ export function orderInSlots<T>(current: T[], ordered: T[], previous = current):
   const unrelated = current.filter((id) => !members.has(id));
   let next = 0;
   let other = 0;
-  return layout.map((id) => members.has(id) ? ordered[next++] : unrelated[other++]);
+  return layout.map((id) => (members.has(id) ? ordered[next++] : unrelated[other++]));
 }
 
 export function planOrderMoves<T>(current: T[], ordered: T[], previous = current): { id: T; index: number }[] {
@@ -211,7 +202,8 @@ export function planOrderMoves<T>(current: T[], ordered: T[], previous = current
     const upper = atEnd ? target.length : positions.get(current[i])!;
     // Unrelated nodes are fixed anchors. Only nodes that stay between the
     // same anchors can be retained without a move.
-    const candidates = current.slice(start, i)
+    const candidates = current
+      .slice(start, i)
       .map((id) => positions.get(id)!)
       .filter((position) => position > lower && position < upper);
     for (const position of longestIncreasingSubsequence(candidates)) {
