@@ -14,6 +14,7 @@ const { browserMock, storageMock, reconcileMock } = vi.hoisted(() => {
     onRemoved?: (id: string, info: unknown) => Promise<void>;
     onChanged?: (id: string, info: unknown) => Promise<void>;
     onMoved?: (id: string, info: unknown) => Promise<void>;
+    onChildrenReordered?: (id: string, info: unknown) => Promise<void>;
   } = {};
   const capture = (key: keyof typeof listener) => (fn: (id: string, info: unknown) => Promise<void>) => {
     listener[key] = fn;
@@ -24,12 +25,13 @@ const { browserMock, storageMock, reconcileMock } = vi.hoisted(() => {
       onRemoved: { addListener: vi.fn(capture("onRemoved")), removeListener: vi.fn() },
       onChanged: { addListener: vi.fn(capture("onChanged")), removeListener: vi.fn() },
       onMoved: { addListener: vi.fn(capture("onMoved")), removeListener: vi.fn() },
+      onChildrenReordered: { addListener: vi.fn(capture("onChildrenReordered")), removeListener: vi.fn() },
       get: vi.fn(async (id: string) => [{ id, title: id }]),
     },
     _listener: listener,
   };
   const storageMock = {
-    getSettings: vi.fn(async () => ({ enabled: true }) as { enabled: boolean }),
+    getSettings: vi.fn(async () => ({ enabled: true }) as { enabled: boolean; syncOrder?: boolean }),
     isAuthenticated: vi.fn(async () => true),
     findMappingByFirefoxId: vi.fn(async (_id: string): Promise<FolderMapping | null> => null),
     findBookmarkLink: vi.fn(async (_id: string): Promise<BookmarkLink | null> => null),
@@ -96,6 +98,27 @@ afterEach(() => {
 });
 
 describe("debounced reconcile trigger", () => {
+  it("debounces bulk reorder events in a mapped folder", async () => {
+    storageMock.getSettings.mockResolvedValue({ enabled: true, syncOrder: true });
+    storageMock.findMappingByFirefoxId.mockResolvedValue(mappingB1);
+    await on.onChildrenReordered!("B1", { childIds: ["Y", "X"] });
+    await on.onChildrenReordered!("B1", { childIds: ["X", "Y"] });
+    await flushDebounce();
+    expect(reconcileMock.reconcileAllMappings).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores bulk reorders outside mapped folders and during sync", async () => {
+    await on.onChildrenReordered!("outside", { childIds: [] });
+    storageMock.findMappingByFirefoxId.mockResolvedValue(mappingB1);
+    setSyncing(true);
+    try {
+      await on.onChildrenReordered!("B1", { childIds: [] });
+    } finally {
+      setSyncing(false);
+    }
+    await flushDebounce();
+    expect(reconcileMock.reconcileAllMappings).not.toHaveBeenCalled();
+  });
   it("collapses a burst of creates into a single reconcile", async () => {
     storageMock.findMappingByFirefoxId.mockImplementation(async (id: string) => (id === "B1" ? mappingB1 : null));
     const node = (id: string) => ({
@@ -177,6 +200,14 @@ describe("debounced reconcile trigger", () => {
 });
 
 describe("handleBookmarkMoved", () => {
+  it.each([undefined, false, true])("gates same-parent moves on the order setting (%s)", async (syncOrder) => {
+    storageMock.getSettings.mockResolvedValue({ enabled: true, syncOrder });
+    storageMock.findBookmarkLink.mockResolvedValue(link);
+    await on.onMoved!("X", { oldParentId: "B1", parentId: "B1", index: 1, oldIndex: 0 });
+    await flushDebounce();
+    expect(reconcileMock.reconcileAllMappings).toHaveBeenCalledTimes(syncOrder ? 1 : 0);
+  });
+
   it("reconciles when moved into an unmapped subfolder of a synced tree", async () => {
     // X moved from B1 (mapped) into B2 (a fresh subfolder of B1, not yet
     // mapped). B2 sits inside the synced tree → relevant. Reconcile maps B2 and

@@ -219,8 +219,9 @@ export async function deleteCollection(id: number): Promise<void> {
 
 // ==================== Raindrops API ====================
 
-export async function getRaindrops(collectionId: number, page = 0, perPage = 50): Promise<Raindrop[]> {
-  const response = await apiRequest<RaindropsResponse>("GET", `/raindrops/${collectionId}?page=${page}&perpage=${perPage}`);
+export async function getRaindrops(collectionId: number, page = 0, perPage = 50, manualOrder = false): Promise<Raindrop[]> {
+  const sortQuery = manualOrder ? "&sort=-sort" : "";
+  const response = await apiRequest<RaindropsResponse>("GET", `/raindrops/${collectionId}?page=${page}&perpage=${perPage}${sortQuery}`);
 
   if (!response.result) {
     throw new Error(`Failed to get raindrops for collection ${collectionId}`);
@@ -229,13 +230,13 @@ export async function getRaindrops(collectionId: number, page = 0, perPage = 50)
   return response.items;
 }
 
-export async function getAllRaindropsInCollection(collectionId: number): Promise<Raindrop[]> {
+export async function getAllRaindropsInCollection(collectionId: number, manualOrder = false): Promise<Raindrop[]> {
   const allRaindrops: Raindrop[] = [];
   let page = 0;
   const perPage = 50;
 
   while (true) {
-    const raindrops = await getRaindrops(collectionId, page, perPage);
+    const raindrops = await getRaindrops(collectionId, page, perPage, manualOrder);
     allRaindrops.push(...raindrops);
 
     if (raindrops.length < perPage) {

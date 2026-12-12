@@ -9,6 +9,8 @@ export interface SyncSettings {
   syncInterval: number; // minutes (default: 5)
   lastFullSync: number; // timestamp
   debugMode: boolean;
+  syncOrder?: boolean;
+  syncOrderGeneration?: number;
 }
 
 export interface FolderMapping {
@@ -20,6 +22,18 @@ export interface FolderMapping {
   parentMappingId?: string; // for nested folders
   depth: number; // nesting level
   lastSync: number; // timestamp
+  bookmarkOrder?: OrderState;
+  folderOrder?: OrderState;
+}
+
+export interface OrderState {
+  baseline?: number[]; // Raindrop IDs in last successfully synchronized order
+  pending?: {
+    order: number[];
+    browserOrder: string[];
+    raindropOrder: number[];
+    generation?: number; // older saved targets belong to generation zero
+  }; // retain mixed-node slots across a partially completed reorder
 }
 
 export interface BookmarkLink {
@@ -74,6 +88,7 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   syncInterval: 5,
   lastFullSync: 0,
   debugMode: false,
+  syncOrder: false,
 };
 
 export const DEFAULT_SYNC_STATS: SyncStats = {
