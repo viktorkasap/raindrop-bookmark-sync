@@ -50,6 +50,22 @@ describe("Options Full Resync feedback", () => {
     expect(el("full-resync-btn").disabled).toBe(false);
   });
 
+  it("should show the retry message directly when another sync is running", async () => {
+    const reason = "A sync is already running. Try Full Resync again after it finishes.";
+    browser.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.action !== "performFullResync") return respond(message);
+      return { success: true, data: { success: false, busy: true, errors: [reason], results: [] } };
+    });
+    await openOptions();
+
+    await runFullResync();
+
+    expect(el("sync-status-msg").textContent).toBe(reason);
+    expect(el("sync-status-msg").classList.toggle).toHaveBeenLastCalledWith("is-error", true);
+    expect(el("sync-errors-list").innerHTML).toContain("No errors");
+    expect(el("full-resync-btn").disabled).toBe(false);
+  });
+
   it.each(["rejected response", "transport error"])("shows failure for %s", async (failure) => {
     browser.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.action !== "performFullResync") return respond(message);

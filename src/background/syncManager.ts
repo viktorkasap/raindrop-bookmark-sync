@@ -54,6 +54,7 @@ import {
   decideOrder,
   matchBookmarkPairs,
   sameOrder,
+  sameRelativeOrder,
   orderInSlots,
   planOrderMoves,
   type BookmarkSnapshot,
@@ -335,6 +336,7 @@ function buildLink(
 }
 
 export interface ReconcileResult {
+  busy?: true; // another pass holds the reconcile lock
   pushed: number; // browser→Raindrop updates/moves, including order writes
   pulled: number; // Raindrop→browser updates/moves/resurrections, including order writes
   createdInRaindrop: number; // no-baseline browser-only bookmarks
@@ -410,15 +412,16 @@ async function syncMappingOrder({
     const browserMoves = planOrderMoves(childIds, browserTarget, browserLayout);
     const remoteTarget = orderInSlots(currentRemoteIds, target, state.pending?.raindropOrder);
     const remoteChanged = !sameOrder(currentRemoteIds, remoteTarget);
-    if (key === "bookmarkOrder" && remoteChanged && !refreshBookmarks) {
-      // Check the reused snapshot before overwriting the remote manual order.
-      const latest = await getAllRaindropsInCollection(mapping.raindropCollectionId, true);
-      if (
-        !sameOrder(
-          latest.map((item) => item._id),
-          currentRemoteIds
-        )
-      ) {
+    if (key === "bookmarkOrder" && remoteChanged) {
+      // A membership refresh already read the latest order. Our own writes can
+      // change membership, but must not mask a concurrent reorder of existing IDs.
+      const unchanged = refreshBookmarks
+        ? sameRelativeOrder(raindropBefore, currentRemoteIds)
+        : sameOrder(
+            raindropBefore,
+            (await getAllRaindropsInCollection(mapping.raindropCollectionId, true)).map((item) => item._id)
+          );
+      if (!unchanged) {
         throw new Error("Raindrop order or members changed during sync; sorting skipped for this pass");
       }
     }
@@ -520,6 +523,7 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
 
   if (!(await acquireReconcileLock())) {
     logger.debug("Reconcile already in progress (lock held), skipping");
+    result.busy = true;
     if (rebuildLinks) result.errors.push("A sync is already running. Try Full Resync again after it finishes.");
     return result;
   }
@@ -550,14 +554,14 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
     await propagateRaindropCollectionDeletions(collectionsCache);
 
     const collectionsBefore = syncOrder ? collectionsCache.slice() : [];
-    const folderChildrenBefore = new Map<string, Bookmarks.BookmarkTreeNode[]>();
+    const folderChildrenBefore = syncOrder ? new Map<string, Bookmarks.BookmarkTreeNode[]>() : undefined;
     const failedFolderTrees = new Set<string>();
     const uncertainBookmarkMappings = new Set<string>();
     const changedRaindropCollections = new Set<number>();
 
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
       try {
-        await reconcileFolderTree(root, collectionsCache, 0, syncOrder ? folderChildrenBefore : undefined);
+        await reconcileFolderTree(root, collectionsCache, 0, { syncOrder, childrenBefore: folderChildrenBefore });
       } catch (error) {
         failedFolderTrees.add(root.id);
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
@@ -896,7 +900,7 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
                       movedIntoMapping: folder.parentMappingId !== m.id,
                     })),
               browserBefore:
-                (key === "bookmarkOrder" ? browserByMapping.get(m.id) : folderChildrenBefore.get(m.id))?.map((n) => n.id) ?? [],
+                (key === "bookmarkOrder" ? browserByMapping.get(m.id) : folderChildrenBefore?.get(m.id))?.map((n) => n.id) ?? [],
               raindropBefore:
                 key === "bookmarkOrder"
                   ? (raindropsByMapping.get(m.id) ?? []).map((r) => r._id)
@@ -966,7 +970,7 @@ export async function reconcileFolderTree(
   mapping: FolderMapping,
   collectionsCache: Collection[],
   depth = 0,
-  childrenBefore?: Map<string, Bookmarks.BookmarkTreeNode[]>
+  options?: { syncOrder: boolean; childrenBefore?: Map<string, Bookmarks.BookmarkTreeNode[]> }
 ): Promise<FolderMapping[]> {
   const result: FolderMapping[] = [mapping];
 
@@ -1000,8 +1004,10 @@ export async function reconcileFolderTree(
       mappingByFolderId.set(m.firefoxFolderId, m);
     }
 
+    // Initial sync and standalone folder sync enter here without a reconcile snapshot.
+    const ordering = options ?? { syncOrder: (await getSettings()).syncOrder === true };
     const browserChildren = await browser.bookmarks.getChildren(mapping.firefoxFolderId);
-    childrenBefore?.set(mapping.id, browserChildren.slice());
+    ordering.childrenBefore?.set(mapping.id, browserChildren.slice());
     const subfolders = browserChildren.filter(isFolderNode);
 
     // Unmapped browser subfolders → match an existing child collection by
@@ -1050,7 +1056,8 @@ export async function reconcileFolderTree(
 
     // Recompute AFTER the browser pass so freshly created collections are
     // included — their subtrees still need recursion.
-    const childCollections = getChildCollectionsOf(mapping.raindropCollectionId, collectionsCache).sort((a, b) => a.sort - b.sort);
+    const childCollections = getChildCollectionsOf(mapping.raindropCollectionId, collectionsCache);
+    if (ordering.syncOrder) childCollections.sort((a, b) => a.sort - b.sort);
 
     for (const childCollection of childCollections) {
       const existingMapping = mappingByCollectionId.get(childCollection._id);
@@ -1125,7 +1132,7 @@ export async function reconcileFolderTree(
         await addFolderMapping(childMapping);
       }
 
-      const subtree = await reconcileFolderTree(childMapping, collectionsCache, depth + 1, childrenBefore);
+      const subtree = await reconcileFolderTree(childMapping, collectionsCache, depth + 1, ordering);
       result.push(...subtree);
     }
 
@@ -1155,11 +1162,14 @@ export async function syncFolderWithChildren(firefoxFolderId: string, _raindropP
 
 // ==================== Full Re-sync ====================
 
-export async function performFullResync(): Promise<{
+export interface FullResyncResult {
   success: boolean;
+  busy?: true;
   results: InitialSyncResult[];
   errors: string[];
-}> {
+}
+
+export async function performFullResync(): Promise<FullResyncResult> {
   const results: InitialSyncResult[] = [];
   const errors: string[] = [];
 
@@ -1173,6 +1183,7 @@ export async function performFullResync(): Promise<{
   // identify valid pairs. Acquire the reconcile lock before touching links.
   try {
     const r = await reconcileAllMappings({ rebuildLinks: true });
+    if (r.busy) return { success: false, busy: true, results: [], errors: r.errors };
     results.push({
       matched: r.adopted,
       createdInRaindrop: r.createdInRaindrop,

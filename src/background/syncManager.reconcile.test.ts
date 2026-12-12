@@ -57,7 +57,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
 vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 vi.mock("./raindropApi", () => api);
 
-import { reconcileAllMappings, performFullResync } from "./syncManager";
+import { reconcileAllMappings, performFullResync, performInitialSync } from "./syncManager";
 import { updateSettings } from "./storage";
 
 // ---- Fixtures ----
@@ -531,13 +531,17 @@ describe("reconcileAllMappings — idempotency and lock", () => {
     expect(result.pushed + result.pulled + result.deletedInRaindrop + result.deletedInBrowser).toBe(0);
   });
 
-  it("should retain existing links when Full Resync overlaps another sync", async () => {
+  it("should report a busy sync without changing links or sync history when Full Resync cannot start", async () => {
     store["reconcile_lock"] = { timestamp: Date.now() };
+    const previousErrors = [{ type: "fetch", message: "Previous failure" }];
+    store[STORAGE_KEYS.SYNC_ERRORS] = previousErrors;
 
     const result = await performFullResync();
 
-    expect(result.success).toBe(false);
+    expect(result).toMatchObject({ success: false, busy: true, results: [], errors: [expect.stringContaining("already running")] });
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual([link]);
+    expect(store[STORAGE_KEYS.SYNC_ERRORS]).toEqual(previousErrors);
+    expect(store[STORAGE_KEYS.SYNC_SETTINGS]).toMatchObject({ lastFullSync: 0 });
   });
 });
 
@@ -776,6 +780,27 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     ]);
   });
 
+  it("should defer sorting when a membership refresh reveals a concurrent Raindrop reorder", async () => {
+    children[root].push(node(4));
+    const create = api.createRaindrops.getMockImplementation()!;
+    api.createRaindrops.mockImplementationOnce(async (items) => {
+      const created = await create(items);
+      reorderRemote([2, 1, 3, created[0]._id]);
+      return created;
+    });
+
+    const result = await reconcileAllMappings();
+
+    expect(remoteIds()).toEqual([2, 1, 3, 100]);
+    expect(api.updateRaindrop).not.toHaveBeenCalled();
+    expect(rootMapping().bookmarkOrder).toEqual({ baseline: [1, 2, 3] });
+    expect(result.errors).toEqual([expect.stringContaining("Raindrop order or members changed")]);
+
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(browserIds()).toEqual(["b2", "b1", "b3", "b4"]);
+    expect(api.updateRaindrop).not.toHaveBeenCalled();
+  });
+
   it("pushes a browser drag and does no writes on the following pass", async () => {
     reorderBrowser(["b3", "b1", "b2"]);
     expect((await reconcileAllMappings()).errors).toEqual([]);
@@ -948,6 +973,38 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
 
     expect(api.updateRaindrop.mock.calls).toEqual([[1, { order: 149 }]]);
     expect(remoteIds()).toEqual(target);
+  });
+
+  it.each([undefined, false, true])(
+    "should reuse a same-URL raindrop when neither title matches and syncOrder is %s",
+    async (syncOrder) => {
+      seedDuplicateUrls();
+      store[STORAGE_KEYS.SYNC_SETTINGS] = { ...DEFAULT_SYNC_SETTINGS, syncOrder };
+      children[root] = [{ ...children[root][0], title: "Local" }];
+      drops[42] = drops[42].slice(0, 2);
+
+      const first = await reconcileAllMappings();
+
+      expect(first).toMatchObject({ adopted: 1, createdInRaindrop: 0, createdInBrowser: 0, errors: [] });
+      expect((await reconcileAllMappings()).errors).toEqual([]);
+      expect(remoteIds()).toEqual([1, 2]);
+      expect(browserIds()).toEqual(["b1"]);
+      expect(api.createRaindrops).not.toHaveBeenCalled();
+      expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+    }
+  );
+
+  it("should reserve matching titles before falling back to URL when rebuilding duplicate links", async () => {
+    seedDuplicateUrls();
+    children[root][0].title = "Local";
+    reorderRemote([2, 1, 3]);
+
+    expect((await performFullResync()).success).toBe(true);
+
+    const links = store[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[];
+    expect(Object.fromEntries(links.map((link) => [link.firefoxId, link.raindropId]))).toEqual({ b1: 1, b2: 2, b3: 3 });
+    expect(Object.fromEntries(children[root].map(({ id, title }) => [id, title]))).toEqual({ b1: "d1", b2: "d2", b3: "Bookmark 3" });
+    expect(api.createRaindrops).not.toHaveBeenCalled();
   });
 
   it("should rebuild distinct same-URL links when Raindrop returns either order", async () => {
@@ -1156,6 +1213,31 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     expect(remoteIds()).toEqual([1]);
     expect(rootMapping().bookmarkOrder).toEqual({ baseline: [1] });
   });
+
+  it.each([
+    { syncOrder: undefined, initial: true, expected: ["Remote A", "Remote B"] },
+    { syncOrder: false, initial: false, expected: ["Remote A", "Remote B"] },
+    { syncOrder: true, initial: true, expected: ["Remote B", "Remote A"] },
+    { syncOrder: true, initial: false, expected: ["Remote B", "Remote A"] },
+  ])(
+    "should respect the order setting when importing subfolders (initial=$initial, syncOrder=$syncOrder)",
+    async ({ syncOrder, initial, expected }) => {
+      store[STORAGE_KEYS.SYNC_SETTINGS] = { ...DEFAULT_SYNC_SETTINGS, syncOrder };
+      collections.push(
+        collection({ _id: 51, title: "Remote A", parent: { $id: 42 }, sort: 2 }),
+        collection({ _id: 52, title: "Remote B", parent: { $id: 42 }, sort: 1 })
+      );
+      drops[51] = [];
+      drops[52] = [];
+
+      const result = initial ? await performInitialSync(rootMapping()) : await reconcileAllMappings();
+
+      expect(result.errors).toEqual([]);
+      expect(children[root].filter((n) => !n.url).map((n) => n.title)).toEqual(expected);
+      expect(api.updateCollection).not.toHaveBeenCalled();
+      expect(browserMock.bookmarks.move).not.toHaveBeenCalled();
+    }
+  );
 
   it("appends remote-only folders in manual order on first mapping", async () => {
     addFolder(50);

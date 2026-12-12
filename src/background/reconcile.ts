@@ -112,12 +112,32 @@ export function matchBookmarkPairs(
       matches.set(bookmark.id, match);
       available.delete(match._id);
     }
+
+    // Reserve all ID and title matches first, then adopt each remaining
+    // same-URL raindrop at most once before creating any new copies.
+    const remaining = available.values();
+    for (const bookmark of group) {
+      if (matches.has(bookmark.id)) continue;
+      const next = remaining.next();
+      if (next.done) break;
+      matches.set(bookmark.id, next.value);
+    }
   }
   return matches;
 }
 
 export function sameOrder<T>(a: T[], b: T[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+// Additions and removals can shift indices without reordering any shared ID.
+export function sameRelativeOrder(before: number[], after: number[]): boolean {
+  const oldIds = new Set(before);
+  const newIds = new Set(after);
+  return sameOrder(
+    before.filter((id) => newIds.has(id)),
+    after.filter((id) => oldIds.has(id))
+  );
 }
 
 export function decideOrder(
@@ -136,20 +156,13 @@ export function decideOrder(
     preferred = surviving(state.pending.order);
   } else if (state?.baseline !== undefined) {
     const baseline = surviving(state.baseline);
-    const baselineIds = new Set(baseline);
-    const reordered = (ids: number[]): boolean => {
-      const seen = new Set(ids);
-      return !sameOrder(
-        baseline.filter((id) => seen.has(id)),
-        ids.filter((id) => baselineIds.has(id))
-      );
-    };
-    if (reordered(r)) {
+    if (!sameRelativeOrder(baseline, r)) {
       preferred = r;
-    } else if (!reordered(b)) {
+    } else if (sameRelativeOrder(baseline, b)) {
       // Items moved into this mapping on both sides use their Raindrop
       // placement. A bookmark added while order sync was off stays in its
       // browser position when both sides already contain it.
+      const baselineIds = new Set(baseline);
       const remoteIds = new Set(r);
       const browserPlacements = b.filter((id) => baselineIds.has(id) || !movedIntoMapping.has(id) || !remoteIds.has(id));
       preferred = insertRemoteOnlyItems(browserPlacements, r);

@@ -2,7 +2,7 @@
 
 import browser, { Bookmarks } from "webextension-polyfill";
 import { FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS } from "../types/storage";
-import type { InitialSyncResult } from "../background/syncManager";
+import type { FullResyncResult, InitialSyncResult } from "../background/syncManager";
 import { Collection } from "../types/raindrop";
 import { generateId } from "../utils/hash";
 import { isFolderNode } from "../utils/bookmarkNode";
@@ -759,8 +759,10 @@ function setupEventListeners(): void {
       try {
         const response = await sendMessage("performFullResync");
         if (response.success) {
-          const result = response.data as { success: boolean; errors: string[] };
-          if (result.success && result.errors.length === 0) {
+          const result = response.data as FullResyncResult;
+          if (result.busy) {
+            showToast(result.errors[0], true);
+          } else if (result.success && result.errors.length === 0) {
             showToast("Full resync completed successfully.");
           } else {
             showToast(
