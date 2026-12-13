@@ -48,6 +48,13 @@ The baseline. After any change, confirm both sides still mirror and nothing drop
 
 ## Feature scenarios (add as features land)
 
+### Interrupted Full Resync and concurrent ordering
+
+- [ ] With order sync off, sync a raindrop with a tag and note. Delete its browser bookmark. Run Full Resync and reload the background after bookmark creation, before storage saves the new link. After the lock expires, run Sync Now. Verify the original raindrop ID, tag, note and new bookmark link. Check Trash for the original ID.
+- [ ] Enable order sync and sync A, B, C and a mapped subfolder. Move C into the subfolder and make its update fail with HTTP 400. Swap A and B. Run three syncs. Only C reports a failure, and Raindrop shows B, A, C. Restore C's URL and verify that the same ID moves on the next sync.
+- [ ] Sync three sibling folders. Reverse them in the browser and change their order in Raindrop after the first read, before the write check. Verify that sync reports the conflict, skips the writes and pulls the remote order on the next pass. Repeat with the first request already in flight and verify that a detectable conflict stops further writes.
+- [ ] Sync A, B, C. Append N in the browser. Pause the first order PUT and set Raindrop to B, N, A, C. Release the request and sync again. Verify that B remains first on both sides and no stale retry moves it back. Repeat with a failed verification read and a background restart.
+
 ### Disconnect = blank slate
 
 What Disconnect resets: `.agents/docs/sync-architecture.md` → "State model".
@@ -95,7 +102,7 @@ When you touch the left, re-run the right. CORE (§0) is implied for anything in
 | If you change…                                                  | Re-test                                                                                                                                                                               |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reconcile.ts` (decision tables)                                | §0 CORE in full: every direction (push/pull/delete both ways/rename/resurrect/union) exercises a decision-table row                                                                   |
-| `syncManager.ts` `reconcileAllMappings` / `reconcileFolderTree` | §0 CORE in full (both directions, nested, delete, rename, resurrect, parity, idempotency)                                                                                             |
+| `syncManager.ts` `reconcileAllMappings` / `reconcileFolderTree` | §0 CORE in full and [Interrupted Full Resync and concurrent ordering](#interrupted-full-resync-and-concurrent-ordering)                                                               |
 | `bookmarkListeners.ts` (events → debounce)                      | §0 push/delete/rename paths + "Move a bookmark into a not-yet-mapped subfolder"; burst (add 3 fast → one pass); disable/disconnect during the debounce window → no post-teardown pass |
 | disconnect / `logout` / `resetLocalState`                       | "Disconnect = blank slate" + reconnect + §0 after reconnect                                                                                                                           |
 | `options.ts` / options UI                                       | connect/disconnect gating, mappings render, settings toggles, add/remove mapping                                                                                                      |

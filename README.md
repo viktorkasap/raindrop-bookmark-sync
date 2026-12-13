@@ -99,9 +99,16 @@ use Raindrop's order. New items are included after deciding which order to use.
 Select **Manual** sorting in Raindrop to see the synchronized order.
 
 Bookmarks and folders sort separately, preserving their interleaved browser slots.
-Top-level mappings are not reordered. While order sync stays enabled, an
-interrupted reorder resumes its saved target on the next sync. Turning order
-sync off invalidates the saved target.
+Top-level mappings keep their positions. If a move between mappings fails,
+the remaining linked siblings can still sync their order.
+
+While order sync stays enabled, the next sync resumes interrupted moves.
+If the extension detects a concurrent reorder in Raindrop, it stops writing
+that order and uses the latest Raindrop order on the next sync. An in-flight
+move can still take effect before the extension detects the change. If the
+result matches the expected order after that move, the extension cannot
+distinguish the concurrent edit from its own work.
+Turning order sync off discards saved reorder targets.
 
 Folders moved to a different parent on only one side remain
 mapped for content sync but are excluded from sibling ordering; moving whole

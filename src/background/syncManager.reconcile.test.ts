@@ -40,6 +40,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
   };
   const api = {
     getAllCollections: vi.fn(),
+    getChildCollections: vi.fn(),
     getAllRaindropsInCollection: vi.fn(),
     createRaindrop: vi.fn(),
     createRaindrops: vi.fn(),
@@ -661,6 +662,7 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
       );
     });
     api.getAllCollections.mockImplementation(async () => structuredClone(collections));
+    api.getChildCollections.mockImplementation(async () => structuredClone(collections.filter((c) => c.parent)));
     api.getAllRaindropsInCollection.mockImplementation(async (id) => structuredClone(drops[id]));
     api.updateRaindrop.mockImplementation(async (id, updates) => {
       const source = Object.values(drops).find((items) => items.some((r) => r._id === id))!;
@@ -780,6 +782,49 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     ]);
   });
 
+  it("should keep a concurrent Raindrop reorder when it lands during the first order write", async () => {
+    children[root].push(node(4));
+    const create = api.createRaindrops.getMockImplementation()!;
+    api.createRaindrops.mockImplementationOnce(async (items) => {
+      const created = await create(items);
+      reorderRemote([100, 1, 2, 3]);
+      return created;
+    });
+    const update = api.updateRaindrop.getMockImplementation()!;
+    api.updateRaindrop.mockImplementationOnce(async (id, updates) => {
+      reorderRemote([2, 100, 1, 3]);
+      return update(id, updates);
+    });
+
+    const first = await reconcileAllMappings();
+    expect(first.errors).toHaveLength(1);
+    expect(remoteIds()).toEqual([2, 1, 3, 100]);
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(remoteIds()).toEqual([2, 1, 3, 100]);
+    expect(browserIds()).toEqual(["b2", "b1", "b3", "b4"]);
+    expect(api.updateRaindrop).toHaveBeenCalledTimes(1);
+    expect(rootMapping().bookmarkOrder).toEqual({ baseline: [2, 1, 3, 100] });
+  });
+
+  it("should reject a stale target when a concurrent reorder survives a failed verification read and restart", async () => {
+    reorderBrowser(["b3", "b1", "b2"]);
+    const update = api.updateRaindrop.getMockImplementation()!;
+    api.updateRaindrop.mockImplementationOnce(async (id, updates) => {
+      reorderRemote([2, 1, 3]);
+      api.getAllRaindropsInCollection.mockRejectedValueOnce(new Error("Verification offline"));
+      return update(id, updates);
+    });
+
+    expect((await reconcileAllMappings()).errors).toEqual([expect.stringContaining("Verification offline")]);
+    expect(remoteIds()).toEqual([3, 2, 1]);
+    vi.resetModules();
+    const restarted = await import("./syncManager");
+    expect((await restarted.reconcileAllMappings()).errors).toEqual([]);
+    expect(remoteIds()).toEqual([3, 2, 1]);
+    expect(browserIds()).toEqual(["b3", "b2", "b1"]);
+    expect(api.updateRaindrop).toHaveBeenCalledTimes(1);
+  });
+
   it("should defer sorting when a membership refresh reveals a concurrent Raindrop reorder", async () => {
     children[root].push(node(4));
     const create = api.createRaindrops.getMockImplementation()!;
@@ -793,7 +838,8 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
 
     expect(remoteIds()).toEqual([2, 1, 3, 100]);
     expect(api.updateRaindrop).not.toHaveBeenCalled();
-    expect(rootMapping().bookmarkOrder).toEqual({ baseline: [1, 2, 3] });
+    expect(rootMapping().bookmarkOrder?.baseline).toEqual([1, 2, 3]);
+    expect(rootMapping().bookmarkOrder?.pending).toBeUndefined();
     expect(result.errors).toEqual([expect.stringContaining("Raindrop order or members changed")]);
 
     expect((await reconcileAllMappings()).errors).toEqual([]);
@@ -941,6 +987,7 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     expect((await reconcileAllMappings()).errors).toEqual([]);
 
     await browserMock.bookmarks.move("b3", { parentId: "f50" });
+    children.f50[2].url = "https://example.com/" + "x".repeat(10_000);
     reorderBrowser(["b2", "b1", "f51", "f50"]);
     reorderBrowser(["b5", "b4", "b3"], "f50");
     const update = api.updateRaindrop.getMockImplementation()!;
@@ -949,15 +996,18 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
       return update(id, updates);
     });
 
-    const result = await reconcileAllMappings();
-
-    expect(result.errors).toEqual([
-      'Reconcile failed for "Bookmark 3": Error: Collection move failed',
-      expect.stringContaining("Failed to sync bookmarkOrder for Work: Error: Order members changed"),
-    ]);
-    expect(remoteIds()).toEqual([1, 2, 3]);
+    for (let pass = 0; pass < 3; pass++) {
+      const result = await reconcileAllMappings();
+      expect(remoteIds()).toEqual([2, 1, 3]);
+      expect(result.errors).toEqual(['Reconcile failed for "Bookmark 3": Error: Collection move failed']);
+    }
     expect(remoteFolders()).toEqual([51, 50]);
     expect(remoteIds(50)).toEqual([5, 4]);
+    api.updateRaindrop.mockImplementation(update);
+    children.f50[2].url = node(3).url;
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(remoteIds()).toEqual([2, 1]);
+    expect(remoteIds(50)).toEqual([5, 4, 3]);
   });
 
   it("should issue one Raindrop write when the first of 150 bookmarks moves to the end", async () => {
@@ -1004,6 +1054,34 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     const links = store[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[];
     expect(Object.fromEntries(links.map((link) => [link.firefoxId, link.raindropId]))).toEqual({ b1: 1, b2: 2, b3: 3 });
     expect(Object.fromEntries(children[root].map(({ id, title }) => [id, title]))).toEqual({ b1: "d1", b2: "d2", b3: "Bookmark 3" });
+    expect(api.createRaindrops).not.toHaveBeenCalled();
+  });
+
+  it("should preserve the original raindrop when Full Resync stops just after recreating a bookmark", async () => {
+    await updateSettings({ enabled: false, syncOrder: false });
+    await browserMock.bookmarks.remove("b3");
+    Object.assign(drops[42][2], { tags: ["keep"], note: "original note" });
+    const create = browserMock.bookmarks.create.getMockImplementation()!;
+    let checkpoint: Record<string, unknown> | undefined;
+    browserMock.bookmarks.create.mockImplementationOnce(async (data) => {
+      const created = await create(data);
+      checkpoint = structuredClone(store);
+      return created;
+    });
+    await performFullResync();
+
+    // Restart from exactly the durable state at creation, after the lock expires.
+    expect(checkpoint).toBeDefined();
+    for (const key of Object.keys(store)) delete store[key];
+    Object.assign(store, checkpoint, { reconcile_lock: { timestamp: Date.now() - 301_000 } });
+    vi.resetModules();
+    const restarted = await import("./syncManager");
+    expect((await restarted.reconcileAllMappings()).errors).toEqual([]);
+
+    expect(remoteIds()).toEqual([1, 2, 3]);
+    expect(drops[42][2]).toMatchObject({ tags: ["keep"], note: "original note" });
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toContainEqual(expect.objectContaining({ firefoxId: "new100", raindropId: 3 }));
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
     expect(api.createRaindrops).not.toHaveBeenCalled();
   });
 
@@ -1088,6 +1166,66 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     expect(browserMock.bookmarks.move).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "should defer folder writes when Raindrop siblings change after the first snapshot (baseline=%s)",
+    async (hasBaseline) => {
+      for (const id of [50, 51, 52]) addFolder(id);
+      if (hasBaseline) rootMapping().folderOrder = { baseline: [50, 51, 52] };
+      reorderBrowser(["b1", "b2", "b3", "f52", "f51", "f50"]);
+      api.getAllCollections.mockImplementationOnce(async () => {
+        const snapshot = structuredClone(collections);
+        collections.find((c) => c._id === 51)!.sort = -1;
+        return snapshot;
+      });
+
+      const result = await reconcileAllMappings();
+      expect(remoteFolders()).toEqual([51, 50, 52]);
+      expect(result.errors).toEqual([expect.stringContaining("Raindrop order or members changed")]);
+      expect(rootMapping().folderOrder?.pending).toBeUndefined();
+      expect((await reconcileAllMappings()).errors).toEqual([]);
+      expect(browserIds()).toEqual(["b1", "b2", "b3", "f51", "f50", "f52"]);
+      expect(api.updateCollection).not.toHaveBeenCalled();
+    }
+  );
+
+  it("should stop a folder reversal when another move lands during its first PUT", async () => {
+    for (const id of [50, 51, 52]) addFolder(id);
+    rootMapping().folderOrder = { baseline: [50, 51, 52] };
+    reorderBrowser(["b1", "b2", "b3", "f52", "f51", "f50"]);
+    const update = api.updateCollection.getMockImplementation()!;
+    api.updateCollection.mockImplementationOnce(async (id, updates) => {
+      collections.find((c) => c._id === 52)!.sort = -1;
+      return update(id, updates);
+    });
+
+    const first = await reconcileAllMappings();
+    expect(first.errors).toEqual([expect.stringContaining("Raindrop order changed")]);
+    expect(rootMapping().folderOrder?.pending).toBeUndefined();
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(api.updateCollection).toHaveBeenCalledTimes(1);
+    // The in-flight PUT took 50 to the end. The user's 52 stays first.
+    expect(remoteFolders()).toEqual([52, 51, 50]);
+    expect(browserIds()).toEqual(["b1", "b2", "b3", "f52", "f51", "f50"]);
+  });
+
+  it("should only read child collections for verification when a folder reversal takes several writes", async () => {
+    for (const id of [50, 51, 52, 53, 54]) addFolder(id);
+    rootMapping().folderOrder = { baseline: [50, 51, 52, 53, 54] };
+    reorderBrowser(["b1", "b2", "b3", "f54", "f53", "f52", "f51", "f50"]);
+    const update = api.updateCollection.getMockImplementation()!;
+    api.updateCollection.mockImplementationOnce(update).mockImplementationOnce(async (id, updates) => {
+      collections.find((c) => c._id === 54)!.sort = -1;
+      return update(id, updates);
+    });
+
+    expect((await reconcileAllMappings()).errors).toEqual([expect.stringContaining("Raindrop order changed")]);
+    expect(api.getAllCollections).toHaveBeenCalledTimes(1);
+    expect(api.updateCollection).toHaveBeenCalledTimes(2);
+    expect(remoteFolders()).toEqual([54, 52, 53, 51, 50]);
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(browserIds()).toEqual(["b1", "b2", "b3", "f54", "f52", "f53", "f51", "f50"]);
+  });
+
   it("moves only a displaced collection by order and accepts server-renumbered siblings", async () => {
     for (const id of [50, 51, 52, 53]) addFolder(id);
     for (const c of collections.filter((c) => c.parent?.$id === 42)) c.sort = (c._id - 49) * 100;
@@ -1132,6 +1270,25 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
     expect(remoteIds(50)).toEqual([4, 2, 5]);
   });
 
+  it.each([3, 5])("should finish a %i-item reversal when the second PUT silently fails", async (size) => {
+    const ids = Array.from({ length: size }, (_, i) => i + 1);
+    children[root] = ids.map((id) => node(id));
+    drops[42] = ids.map((id) => drop(id));
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    const target = ids.reverse();
+    reorderBrowser(target.map((id) => `b${id}`));
+    const update = api.updateRaindrop.getMockImplementation()!;
+    api.updateRaindrop
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(async (id) => structuredClone(drops[42].find((r) => r._id === id)));
+
+    const first = await reconcileAllMappings();
+    expect(first.errors).toEqual([expect.stringContaining("saved target will be retried")]);
+    expect((await reconcileAllMappings()).errors).toEqual([]);
+    expect(remoteIds()).toEqual(target);
+    expect(browserIds()).toEqual(target.map((id) => `b${id}`));
+  });
+
   it("retains a partial target across background restart instead of pulling its own partial writes", async () => {
     reorderBrowser(["b3", "b2", "b1"]);
     const update = api.updateRaindrop.getMockImplementation()!;
@@ -1149,6 +1306,7 @@ describe.each(["chrome", "firefox"] as const)("bidirectional order with %s/API b
         order: [3, 2, 1],
         browserOrder: ["b3", "b2", "b1"],
         raindropOrder: [3, 2, 1],
+        raindropStart: [1, 2, 3],
         generation: 0,
       },
     });

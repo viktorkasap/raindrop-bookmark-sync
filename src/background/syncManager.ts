@@ -24,6 +24,7 @@ import {
 } from "./storage";
 import {
   getAllCollections,
+  getChildCollections,
   getAllRaindropsInCollection,
   createRaindrops,
   createCollection,
@@ -53,8 +54,10 @@ import {
   decideRenameAction,
   decideOrder,
   matchBookmarkPairs,
+  matchesOrderProgress,
   sameOrder,
   sameRelativeOrder,
+  orderAfterMove,
   orderInSlots,
   planOrderMoves,
   type BookmarkSnapshot,
@@ -373,9 +376,12 @@ async function syncMappingOrder({
     pairs = pairs.filter((p) => folderChildren.some((n) => n.id === p.browserId) && childCollections.some((c) => c._id === p.raindropId));
   }
   const stored = mapping[key];
+  const pending = (stored?.pending?.generation ?? 0) === generation ? stored?.pending : undefined;
+  const remoteConflict = stored?.conflictGeneration === generation || (pending && !matchesOrderProgress(pending, raindropBefore));
   const state = {
     baseline: stored?.baseline,
-    pending: (stored?.pending?.generation ?? 0) === generation ? stored?.pending : undefined,
+    conflictGeneration: remoteConflict ? generation : undefined,
+    pending: remoteConflict ? undefined : pending,
   };
   const members = pairs.map((p) => p.raindropId);
   const byBrowser = new Map(pairs.map((p) => [p.browserId, p.raindropId]));
@@ -412,33 +418,38 @@ async function syncMappingOrder({
     const browserMoves = planOrderMoves(childIds, browserTarget, browserLayout);
     const remoteTarget = orderInSlots(currentRemoteIds, target, state.pending?.raindropOrder);
     const remoteChanged = !sameOrder(currentRemoteIds, remoteTarget);
-    if (key === "bookmarkOrder" && remoteChanged) {
+    const readRemoteOrder = async (): Promise<number[]> => {
+      if (key === "bookmarkOrder") {
+        return (await getAllRaindropsInCollection(mapping.raindropCollectionId, true)).map((item) => item._id);
+      }
+      // A collection move renumbers siblings. Use server ranks in later mappings.
+      const refreshed = await getChildCollections();
+      collections.splice(0, collections.length, ...collections.filter((item) => !item.parent), ...refreshed);
+      return getChildCollectionsOf(mapping.raindropCollectionId, collections)
+        .sort((a, b) => a.sort - b.sort)
+        .map((item) => item._id);
+    };
+    const deferToRaindrop = () =>
+      updateFolderOrderState(mapping.id, key, { baseline: state.baseline, conflictGeneration: generation }, generation);
+    if (remoteChanged) {
       // A membership refresh already read the latest order. Our own writes can
       // change membership, but must not mask a concurrent reorder of existing IDs.
-      const unchanged = refreshBookmarks
-        ? sameRelativeOrder(raindropBefore, currentRemoteIds)
-        : sameOrder(
-            raindropBefore,
-            (await getAllRaindropsInCollection(mapping.raindropCollectionId, true)).map((item) => item._id)
-          );
-      if (!unchanged) {
+      const latest = refreshBookmarks ? currentRemoteIds : await readRemoteOrder();
+      const reordered = !sameRelativeOrder(raindropBefore, latest);
+      if (reordered || !sameOrder(currentRemoteIds, latest)) {
+        if (reordered) await deferToRaindrop();
         throw new Error("Raindrop order or members changed during sync; sorting skipped for this pass");
       }
     }
     if (browserMoves.length || remoteChanged) {
-      const saved = await updateFolderOrderState(
-        mapping.id,
-        key,
-        {
-          baseline: state.baseline,
-          pending: { order: target, browserOrder: browserLayout, raindropOrder: remoteTarget, generation },
-        },
-        generation
-      );
+      const next = { order: target, browserOrder: browserLayout, raindropOrder: remoteTarget, raindropStart: currentRemoteIds, generation };
+      const saved = await updateFolderOrderState(mapping.id, key, { baseline: state.baseline, pending: next }, generation);
       if (!saved) return { pushed, pulled };
 
       if (remoteChanged) {
-        for (const move of planOrderMoves(currentRemoteIds, target, remoteTarget)) {
+        const moves = planOrderMoves(currentRemoteIds, target, remoteTarget);
+        let confirmed = currentRemoteIds;
+        for (const move of moves) {
           if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
           if (key === "bookmarkOrder") {
             await updateRaindrop(move.id, { order: move.index });
@@ -447,6 +458,19 @@ async function syncMappingOrder({
             await updateCollection(move.id, { parentId: mapping.raindropCollectionId, order: move.index });
           }
           pushed++;
+          // Later moves can mask a concurrent edit or a silently ignored PUT.
+          if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
+          const observed = await readRemoteOrder();
+          const expected = pushed === moves.length ? remoteTarget : orderAfterMove(confirmed, move);
+          if (sameOrder(observed, expected)) {
+            confirmed = observed;
+            continue;
+          }
+          if (sameOrder(observed, confirmed)) {
+            throw new Error("Raindrop order verification failed; saved target will be retried on the next sync");
+          }
+          await deferToRaindrop();
+          throw new Error("Raindrop order changed during the write. Discarded the saved target.");
         }
       }
 
@@ -463,7 +487,6 @@ async function syncMappingOrder({
       }
 
       if (!(await isOrderSyncCurrent(generation))) return { pushed, pulled };
-      const failedSides = [];
       if (browserMoves.length) {
         const verifiedChildren = await browser.bookmarks.getChildren(mapping.firefoxFolderId);
         if (
@@ -472,34 +495,13 @@ async function syncMappingOrder({
             browserLayout
           )
         ) {
-          failedSides.push(isFirefox ? "Firefox" : "Chrome");
+          throw new Error(`${isFirefox ? "Firefox" : "Chrome"} order verification failed; saved target will be retried on the next sync`);
         }
-      }
-      if (remoteChanged) {
-        if (key === "folderOrder") {
-          // A collection move renumbers siblings. Use server ranks in later mappings.
-          const refreshed = await getAllCollections();
-          collections.splice(0, collections.length, ...refreshed);
-        }
-        const verifiedRemote =
-          key === "bookmarkOrder"
-            ? await getAllRaindropsInCollection(mapping.raindropCollectionId, true)
-            : getChildCollectionsOf(mapping.raindropCollectionId, collections).sort((a, b) => a.sort - b.sort);
-        if (
-          !sameOrder(
-            verifiedRemote.map((r) => r._id),
-            remoteTarget
-          )
-        )
-          failedSides.push("Raindrop");
-      }
-      if (failedSides.length && (await isOrderSyncCurrent(generation))) {
-        throw new Error(`${failedSides.join(" and ")} order verification failed; saved target will be retried on the next sync`);
       }
     }
   }
 
-  if (stored?.pending || state.baseline === undefined || !sameOrder(state.baseline, target)) {
+  if (stored?.pending || stored?.conflictGeneration !== undefined || state.baseline === undefined || !sameOrder(state.baseline, target)) {
     await updateFolderOrderState(mapping.id, key, { baseline: target }, generation);
   }
   return { pushed, pulled };
@@ -557,6 +559,7 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
     const folderChildrenBefore = syncOrder ? new Map<string, Bookmarks.BookmarkTreeNode[]>() : undefined;
     const failedFolderTrees = new Set<string>();
     const uncertainBookmarkMappings = new Set<string>();
+    const failedMoveLinks = new Set<string>();
     const changedRaindropCollections = new Set<number>();
 
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
@@ -737,6 +740,9 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
         // A content-only failure leaves both ordering IDs in place. Re-read
         // only collections whose membership might have changed.
         if (browserSnap?.mappingId !== base.mappingId || raindropSnap?.mappingId !== base.mappingId) {
+          // Keep the link for the next content retry. Its two ends aren't
+          // confirmed siblings, so leave its slot alone while sorting the rest.
+          if (bLoc && rLoc && bLoc.mappingId !== rLoc.mappingId) failedMoveLinks.add(link.id);
           uncertainBookmarkMappings.add(link.mappingId);
           if (bLoc) uncertainBookmarkMappings.add(bLoc.mappingId);
           if (rLoc) uncertainBookmarkMappings.add(rLoc.mappingId);
@@ -746,8 +752,15 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
     }
 
     // ---- Phases 2+3: no baseline → union/merge, never delete ----
-    // Keep the previous links until a Full Resync has rebuilt the link table.
-    // An unreadable mapping retains its old links for the next attempt.
+    // Retire stale deletion baselines before Full Resync creates either side.
+    // A restart can then adopt a recreated item even if its new ID wasn't saved.
+    // Keep existing pairs for duplicate URLs and don't touch unreadable mappings.
+    if (rebuildLinks) {
+      const recoverable = storedLinks.filter(
+        (link) => unavailable.has(link.mappingId) || (browserLoc.has(link.firefoxId) && raindropLoc.has(link.raindropId))
+      );
+      if (recoverable.length !== storedLinks.length) await saveBookmarkLinks(recoverable);
+    }
     const rebuiltLinks = rebuildLinks ? storedLinks.filter((link) => unavailable.has(link.mappingId)) : undefined;
     const linksAfter = rebuiltLinks ?? (await getBookmarkLinks());
     const linkedFirefoxIds = new Set(linksAfter.map((l) => l.firefoxId));
@@ -880,7 +893,7 @@ export async function reconcileAllMappings({ rebuildLinks = false } = {}): Promi
           ancestor = ancestor.parentMappingId ? mappingById.get(ancestor.parentMappingId) : undefined;
         }
         if (ancestor || unavailable.has(m.id)) continue;
-        const bookmarks = finalLinks.filter((l) => l.mappingId === m.id);
+        const bookmarks = finalLinks.filter((l) => l.mappingId === m.id && !failedMoveLinks.has(l.id));
         const folders = allMappings.filter((child) => child.depth > 0 && child.id !== m.id);
         for (const key of ["bookmarkOrder", "folderOrder"] as const) {
           try {

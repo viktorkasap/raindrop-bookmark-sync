@@ -28,10 +28,12 @@ export interface FolderMapping {
 
 export interface OrderState {
   baseline?: number[]; // Raindrop IDs in last successfully synchronized order
+  conflictGeneration?: number; // pull the next fresh Raindrop order after a concurrent edit
   pending?: {
     order: number[];
     browserOrder: string[];
     raindropOrder: number[];
+    raindropStart?: number[]; // pre-write snapshot, absent on legacy targets
     generation?: number; // older saved targets belong to generation zero
   }; // retain mixed-node slots across a partially completed reorder
 }

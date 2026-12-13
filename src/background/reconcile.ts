@@ -140,6 +140,25 @@ export function sameRelativeOrder(before: number[], after: number[]): boolean {
   );
 }
 
+export function orderAfterMove(ids: number[], move: { id: number; index: number }): number[] {
+  const result = ids.filter((id) => id !== move.id);
+  result.splice(move.index, 0, move.id);
+  return result;
+}
+
+// A restart can see any prefix of our own moves. An unrelated order must
+// never be overwritten just because the last verification read was lost.
+export function matchesOrderProgress(pending: NonNullable<OrderState["pending"]>, observed: number[]): boolean {
+  const { raindropStart, raindropOrder, order } = pending;
+  if (!raindropStart || sameRelativeOrder(raindropStart, observed) || sameRelativeOrder(raindropOrder, observed)) return true;
+  let working = raindropStart;
+  for (const move of planOrderMoves(raindropStart, order, raindropOrder)) {
+    working = orderAfterMove(working, move);
+    if (sameRelativeOrder(working, observed)) return true;
+  }
+  return false;
+}
+
 export function decideOrder(
   state: OrderState | undefined,
   browserOrder: number[],
@@ -152,7 +171,9 @@ export function decideOrder(
   const b = surviving(browserOrder);
   const r = surviving(raindropOrder);
   let preferred = b;
-  if (state?.pending) {
+  if (state?.conflictGeneration !== undefined) {
+    preferred = r;
+  } else if (state?.pending) {
     preferred = surviving(state.pending.order);
   } else if (state?.baseline !== undefined) {
     const baseline = surviving(state.baseline);
