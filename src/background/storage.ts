@@ -6,6 +6,7 @@ import {
   ApiToken,
   SyncSettings,
   FolderMapping,
+  OrderState,
   BookmarkLink,
   SyncStats,
   SyncErrorEntry,
@@ -119,11 +120,23 @@ export async function getSettings(): Promise<SyncSettings> {
   }
 }
 
-export async function updateSettings(updates: Partial<SyncSettings>): Promise<SyncSettings> {
-  const current = await getSettings();
-  const updated = { ...current, ...updates };
-  await saveSettings(updated);
-  return updated;
+export async function updateSettings(updates: Partial<Omit<SyncSettings, "syncOrderGeneration">>): Promise<SyncSettings> {
+  return storageLock.run(async () => {
+    if (updates.syncOrder === true && (!(await isAuthenticated()) || (await getFolderMappings()).length === 0)) {
+      throw new Error("Connect to Raindrop and add a folder mapping before enabling order sync.");
+    }
+    const current = await getSettings();
+    const orderChanged = typeof updates.syncOrder === "boolean" && updates.syncOrder !== (current.syncOrder === true);
+    const generation = current.syncOrderGeneration ?? 0;
+    const updated = { ...current, ...updates, syncOrderGeneration: generation + Number(orderChanged) };
+    await saveSettings(updated);
+    return updated;
+  });
+}
+
+export async function isOrderSyncCurrent(generation: number): Promise<boolean> {
+  const settings = await getSettings();
+  return settings.syncOrder === true && (settings.syncOrderGeneration ?? 0) === generation;
 }
 
 // ==================== Folder Mappings ====================
@@ -151,22 +164,20 @@ export async function getFolderMappings(): Promise<FolderMapping[]> {
 }
 
 /**
- * With no folder mappings there is nothing to sync, so auto-sync must not stay
- * on "no mapping, no sync". Called after a mapping is removed:
- * when the last one is gone, force `enabled` off. Returns true only when it
- * actually flipped enabled from on to off, so the caller can tear down the
- * auto-sync services. No-op when a mapping still exists or sync is already off.
+ * Turn off auto-sync and order sync when the last mapping is removed.
+ * Return true only when auto-sync was on, so the caller knows when to
+ * stop the automatic sync services.
  */
 export async function disableAutoSyncIfNoMappings(): Promise<boolean> {
   const mappings = await getFolderMappings();
   if (mappings.length > 0) return false;
 
   const settings = await getSettings();
-  if (!settings.enabled) return false;
+  if (!settings.enabled && settings.syncOrder !== true) return false;
 
-  await updateSettings({ enabled: false });
-  logger.info("No folder mappings left — auto-sync disabled");
-  return true;
+  await updateSettings({ enabled: false, syncOrder: false });
+  logger.info("No folder mappings left — sync settings disabled");
+  return settings.enabled;
 }
 
 export async function addFolderMapping(mapping: FolderMapping): Promise<FolderMapping[]> {
@@ -227,6 +238,18 @@ export async function updateFolderMapping(mappingId: string, updates: Partial<Fo
   mappings[index] = { ...mappings[index], ...updates };
   await saveFolderMappings(mappings);
   return mappings[index];
+}
+
+export async function updateFolderOrderState(
+  mappingId: string,
+  key: "bookmarkOrder" | "folderOrder",
+  state: OrderState,
+  generation: number
+): Promise<boolean> {
+  return storageLock.run(async () => {
+    if (!(await isOrderSyncCurrent(generation))) return false;
+    return (await updateFolderMapping(mappingId, { [key]: state })) !== null;
+  });
 }
 
 export async function findMappingByFirefoxId(firefoxFolderId: string): Promise<FolderMapping | null> {

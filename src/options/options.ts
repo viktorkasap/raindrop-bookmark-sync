@@ -2,7 +2,7 @@
 
 import browser, { Bookmarks } from "webextension-polyfill";
 import { FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS } from "../types/storage";
-import type { InitialSyncResult } from "../background/syncManager";
+import type { FullResyncResult, InitialSyncResult } from "../background/syncManager";
 import { Collection } from "../types/raindrop";
 import { generateId } from "../utils/hash";
 import { isFolderNode } from "../utils/bookmarkNode";
@@ -24,6 +24,7 @@ const raindropCollectionSelect = document.getElementById("raindrop-collection") 
 const addMappingBtn = document.getElementById("add-mapping-btn") as HTMLButtonElement;
 const mappingsList = document.getElementById("mappings-list")!;
 const enableSyncToggle = document.getElementById("enable-sync") as HTMLInputElement;
+const syncOrderToggle = document.getElementById("sync-order") as HTMLInputElement;
 const syncIntervalSelect = document.getElementById("sync-interval") as HTMLSelectElement;
 const debugModeToggle = document.getElementById("debug-mode") as HTMLInputElement;
 const statTotal = document.getElementById("stat-total")!;
@@ -40,6 +41,8 @@ let syncEnabled = DEFAULT_SYNC_SETTINGS.enabled;
 let firefoxFolders: Bookmarks.BookmarkTreeNode[] = [];
 let raindropCollections: Collection[] = [];
 let currentMappings: FolderMapping[] = [];
+let syncOrderEnabled = DEFAULT_SYNC_SETTINGS.syncOrder === true;
+let savingSyncOrder = false;
 
 // Initialize
 async function initialize(): Promise<void> {
@@ -174,6 +177,8 @@ function refreshControlGating(): void {
   addMappingBtn.disabled = !canManage;
 
   enableSyncToggle.disabled = !canSync;
+  syncOrderToggle.disabled = !canSync || savingSyncOrder;
+  if (!savingSyncOrder || !canSync) syncOrderToggle.checked = canSync && syncOrderEnabled;
   syncIntervalSelect.disabled = !canSync;
   syncNowBtn.disabled = !canSync;
   fullResyncBtn.disabled = !canSync;
@@ -280,6 +285,7 @@ function showDisconnectedState(): void {
   currentMappings = [];
   syncEnabled = DEFAULT_SYNC_SETTINGS.enabled;
   syncIntervalSelect.value = DEFAULT_SYNC_SETTINGS.syncInterval.toString();
+  syncOrderEnabled = DEFAULT_SYNC_SETTINGS.syncOrder === true;
   renderMappings();
 }
 
@@ -293,6 +299,7 @@ async function loadSettings(): Promise<void> {
       syncEnabled = settings.enabled;
       syncIntervalSelect.value = settings.syncInterval.toString();
       debugModeToggle.checked = settings.debugMode;
+      syncOrderEnabled = settings.syncOrder === true;
       // Re-gate: a settings-only live reload must not leave the toggle "on"
       // (or enabled) when there are no mappings to sync.
       refreshControlGating();
@@ -565,7 +572,7 @@ async function addMapping(): Promise<void> {
     const syncResult = syncResponse.data as InitialSyncResult;
 
     if (syncResult.errors && syncResult.errors.length > 0) {
-      showToast(`Mapping added, but some bookmarks failed to sync: ${syncResult.errors.join("; ")}`, true);
+      showToast(`Mapping added, but sync did not fully complete: ${syncResult.errors.join("; ")}`, true);
     } else {
       showToast(
         `Mapping added — folders: ${syncResult.foldersSynced}, matched: ${syncResult.matched}, ↑Raindrop: ${syncResult.createdInRaindrop}, ↓Browser: ${syncResult.createdInFirefox}`
@@ -690,6 +697,18 @@ function setupEventListeners(): void {
     updateSettingsAction({ enabled: enableSyncToggle.checked });
   });
 
+  syncOrderToggle.addEventListener("change", async () => {
+    if (syncOrderToggle.disabled) return;
+    savingSyncOrder = true;
+    refreshControlGating();
+    try {
+      await updateSettingsAction({ syncOrder: syncOrderToggle.checked });
+    } finally {
+      savingSyncOrder = false;
+      refreshControlGating();
+    }
+  });
+
   syncIntervalSelect.addEventListener("change", () => {
     updateSettingsAction({ syncInterval: parseInt(syncIntervalSelect.value, 10) });
   });
@@ -740,8 +759,10 @@ function setupEventListeners(): void {
       try {
         const response = await sendMessage("performFullResync");
         if (response.success) {
-          const result = response.data as { success: boolean; errors: string[] };
-          if (result.success && result.errors.length === 0) {
+          const result = response.data as FullResyncResult;
+          if (result.busy) {
+            showToast(result.errors[0], true);
+          } else if (result.success && result.errors.length === 0) {
             showToast("Full resync completed successfully.");
           } else {
             showToast(

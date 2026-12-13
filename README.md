@@ -7,6 +7,7 @@ Two-way bookmark synchronization between Firefox/Chrome and [Raindrop.io](https:
 - **Two-way sync** - Changes in browser sync to Raindrop.io and vice versa
 - **Folder mapping** - Choose which bookmark folders sync with which Raindrop collections
 - **Nested folders** - Full support for folder hierarchies
+- **Two-way ordering** - Sync bookmark and nested-folder manual order
 - **Real-time sync** - Bookmark changes sync immediately
 - **Periodic sync** - Configurable interval (1-60 minutes) to pull changes from Raindrop.io
 - **Cross-browser** - Works in Firefox (Manifest V2) and Chrome (Manifest V3)
@@ -86,6 +87,32 @@ against it.
 - When a folder is first mapped to a non-empty collection, the two sides are
   **merged** (union) — mapping never deletes anything that existed before the
   first sync.
+
+### Manual ordering
+
+Turn on **Sync bookmark and folder order** in Settings to sync the order of
+bookmarks and sibling subfolders in both directions. The setting is off by
+default. The first order sync for each mapping uses the browser order and
+appends Raindrop-only items in their manual order.
+Afterwards, the side that reordered existing items wins. Simultaneous reorders
+use Raindrop's order. New items are included after deciding which order to use.
+Select **Manual** sorting in Raindrop to see the synchronized order.
+
+Bookmarks and folders sort separately, preserving their interleaved browser slots.
+Top-level mappings keep their positions. If a move between mappings fails,
+the remaining linked siblings can still sync their order.
+
+While order sync stays enabled, the next sync resumes interrupted moves.
+If the extension detects a concurrent reorder in Raindrop, it stops writing
+that order and uses the latest Raindrop order on the next sync. An in-flight
+move can still take effect before the extension detects the change. If the
+result matches the expected order after that move, the extension cannot
+distinguish the concurrent edit from its own work.
+Turning order sync off discards saved reorder targets.
+
+Folders moved to a different parent on only one side remain
+mapped for content sync but are excluded from sibling ordering; moving whole
+folder trees between parents is not synchronized.
 
 ### Nested folders: behavior and limitations
 

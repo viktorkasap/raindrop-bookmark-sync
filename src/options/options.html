@@ -107,6 +107,19 @@
 
           <div class="setting-row">
             <div class="setting-info">
+              <label for="sync-order">Sync bookmark and folder order</label>
+              <p class="setting-description" id="sync-order-description">
+                The first order sync for each mapping uses the browser's order in Raindrop.
+              </p>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sync-order" aria-describedby="sync-order-description" disabled>
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
               <label for="sync-interval">Sync Interval</label>
               <p class="setting-description">How often to check for changes in Raindrop.io</p>
             </div>

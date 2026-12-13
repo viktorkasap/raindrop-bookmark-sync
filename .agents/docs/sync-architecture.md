@@ -17,7 +17,7 @@ A side missing from the snapshot means "deleted" to `decideBookmarkAction`, so b
 
 Folder structure is handled separately: deletion propagation runs before `reconcileFolderTree`, which mirrors nested folders/collections up to `MAX_SYNC_DEPTH`. `syncFolderWithChildren` is a wrapper around that tree walk. **Current limitation:** `decideRenameAction` is applied to mapped child collections during the walk, not to the root folder/collection pair itself.
 
-`performFullResync` clears bookmark links and calls the global reconcile to rebuild them by union. **This is not a non-destructive mode:** existing folder mappings remain, and folder/collection deletion propagation still runs and can cascade to their contents.
+`performFullResync` calls the global reconcile to rebuild bookmark links by union. Before creating items it removes stale links with a missing side from storage, preserving links for unreadable mappings. This lets a later sync adopt a recreated bookmark after an interruption. The original pairs still guide same-URL matching during the rebuild. Existing folder mappings remain, and folder/collection deletion propagation still runs and can cascade to their contents.
 
 Existing message cases often use `await import('./storage')`; this does not defer the module's initial loading because `index.ts` and `syncManager.ts` also import it statically. The dynamic `import('./syncManager')` in `bookmarkListeners.ts` serves a different purpose: breaking the static module cycle.
 
