@@ -108,7 +108,23 @@ listed separately in Current Mappings.
 
 ## Development
 
-The required Node.js version and the development commands are listed under "Commands" in [AGENTS.md](AGENTS.md#commands).
+Use Node.js 22: it is pinned in `.nvmrc`, and `package.json` requires `>=22`.
+
+```bash
+npm install             # Install dependencies and the pre-commit hook
+npm run watch:firefox   # Development build, rebuilt on change (also watch:chrome)
+npm run build:firefox   # Production build in dist/firefox (also build:chrome, build:all)
+npm run start:firefox   # Launch a browser with the built extension (also start:chrome)
+npm test                # Run the unit tests once (also test:watch)
+npm run typecheck       # Check types
+npm run lint            # Lint dist/firefox with web-ext (build first)
+npm run check           # Everything CI runs: types, tests, both builds, lint
+npm run package:all     # Build and package both browsers for the stores
+```
+
+The pre-commit hook formats the staged files with Prettier, then checks types and runs the unit tests.
+
+Branches, pull requests and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Permissions
 
