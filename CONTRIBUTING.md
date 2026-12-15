@@ -27,7 +27,7 @@ Do not open a public issue for a vulnerability. Report it privately: [Report a v
 1. Take an issue.
 2. Create a feature branch from `develop`.
 3. Make the change. Unit tests live next to the code in `src/**/*.test.ts` and must not use the network.
-4. Run `npm run check`, and try the change in Firefox and Chrome.
+4. Run `npm run check`.
 5. Open a pull request into `develop` and name the issue in it.
 6. CI must pass, and the maintainer reviews and merges the pull request.
 7. The issue is closed after the fix is released to `main`. A merge into `develop` leaves it open.
