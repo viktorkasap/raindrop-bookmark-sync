@@ -1,4 +1,4 @@
-// Deletion safety when an item moved into a mapping whose side cannot be read.
+// Deletion safety when an item moved into a place that the pass could not read or map.
 // Boundary mocks: webextension-polyfill + raindropApi.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -258,6 +258,36 @@ describe("item moved into a new place that could not be mapped", () => {
     ]);
     api.getAllCollections.mockResolvedValue([{ _id: 42, title: "source", parent: null }] as unknown as Collection[]);
     api.getCollection.mockResolvedValue({ _id: 43, title: "target", parent: null } as unknown as Collection);
+
+    const result = await reconcileAllMappings();
+
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(result.deletedInRaindrop).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("deletes nothing when the parent of the new subfolder could not be checked", async () => {
+    store[STORAGE_KEYS.FOLDER_MAPPINGS] = [
+      mapping("source", "folder-source", 42),
+      { ...mapping("child", "folder-child", 43), parentMappingId: "source", depth: 1 },
+    ];
+    api.getAllCollections.mockResolvedValue([
+      { _id: 42, title: "source", parent: null },
+      { _id: 43, title: "child", parent: { $id: 42 } },
+    ] as unknown as Collection[]);
+    // "folder-child" was moved out of "folder-source"; the bookmark is in its new subfolder.
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) =>
+      folderId === "folder-child" ? [{ id: "folder-new", title: "new", parentId: folderId }] : []
+    );
+    api.getAllRaindropsInCollection.mockImplementation(async (id: number) =>
+      id === 42 ? [{ _id: 7, link: URL, title: TITLE, collection: { $id: id } } as unknown as Raindrop] : []
+    );
+    let childReads = 0;
+    browserMock.bookmarks.get.mockImplementation(async (id: string) => {
+      // The first read is the check for deleted folders, the second is the tree walk.
+      if (id === "folder-child" && ++childReads === 2) throw new Error("read error");
+      return [{ id, title: "child" }];
+    });
 
     const result = await reconcileAllMappings();
 

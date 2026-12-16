@@ -803,7 +803,9 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
         if (!browserFolder) {
           try {
             [browserFolder] = await browser.bookmarks.get(childMapping.firefoxFolderId);
-          } catch {
+          } catch (error) {
+            // Skipping on a failed read would silently leave the subtree unmapped.
+            if (!isBookmarkNotFoundError(error)) throw error;
             browserFolder = undefined;
           }
         }
