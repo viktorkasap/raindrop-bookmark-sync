@@ -173,3 +173,17 @@ describe("no-token handling (fail fast, no retry)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("a response body that never ends", () => {
+  it("fails the request instead of waiting forever", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => new Response(new ReadableStream()));
+    const outcome = vi.fn();
+    getCollection(5).catch(outcome);
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+
+    expect(outcome).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

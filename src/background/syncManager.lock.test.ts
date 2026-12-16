@@ -117,4 +117,20 @@ describe("a finished pass", () => {
 
     expect(store).not.toHaveProperty("reconcile_lock");
   });
+
+  it("leaves no lock behind when a renewal fails", async () => {
+    readTakes(1.5);
+    const pass = reconcileAllMappings();
+    await vi.advanceTimersByTimeAsync(0.5 * MINUTE);
+    const write = browserMock.storage.local.set.getMockImplementation()!;
+    browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
+      if ("reconcile_lock" in items) throw new Error("storage is full");
+      return write(items);
+    });
+
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    await pass;
+
+    expect(store).not.toHaveProperty("reconcile_lock");
+  });
 });

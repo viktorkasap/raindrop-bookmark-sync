@@ -22,6 +22,8 @@ const API_BASE_URL = "https://api.raindrop.io/rest/v1";
 const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minute
 const MAX_REQUESTS_PER_WINDOW = 120;
 
+const RESPONSE_BODY_TIMEOUT = 60 * 1000;
+
 class RateLimiter {
   private requests: number[] = [];
 
@@ -131,7 +133,17 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
   }
 
   logger.debug(`API Request: ${method} ${endpoint}`, data);
-  const result = await api(path, options).json<T>();
+  const request = api(path, options);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // ky's own timeout ends when the headers arrive. Without this one, a stalled
+  // body would leave the sync pass running, and its lock renewed, forever.
+  const bodyTimeout = request.then(
+    () =>
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Raindrop did not finish its response in time")), RESPONSE_BODY_TIMEOUT);
+      })
+  );
+  const result = await Promise.race([request.json<T>(), bodyTimeout]).finally(() => clearTimeout(timer));
   logger.debug(`API Response: ${method} ${endpoint}`, result);
   return result as T;
 }
