@@ -364,10 +364,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     const collectionsCache = await getAllCollections();
     await propagateRaindropCollectionDeletions(collectionsCache);
 
+    let treeWalkFailed = false;
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
       try {
         await reconcileFolderTree(root, collectionsCache);
       } catch (error) {
+        treeWalkFailed = true;
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
         recordError("folder", msg);
         logger.error(msg);
@@ -383,9 +385,6 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     // skipped entirely, so a failed read never looks like "everything deleted"
     // (deletion-safety guard).
     const unavailable = new Set<string>();
-    // An item missing from the snapshot may sit in a place that was not read.
-    let someCollectionUnread = false;
-    let someFolderUnread = false;
 
     const raindropsByMapping = new Map<string, Raindrop[]>();
     const raindropLoc = new Map<number, { raindrop: Raindrop; mappingId: string }>();
@@ -393,7 +392,6 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       if (!existingCollectionIds.has(m.raindropCollectionId)) {
         logger.warn(`Collection ${m.raindropCollectionId} ("${m.raindropCollectionName}") not in cache, skipping mapping ${m.folderName}`);
         unavailable.add(m.id);
-        someCollectionUnread = true;
         continue;
       }
       try {
@@ -402,7 +400,6 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         for (const r of drops) raindropLoc.set(r._id, { raindrop: r, mappingId: m.id });
       } catch (error) {
         unavailable.add(m.id);
-        someCollectionUnread = true;
         recordError("fetch", `Failed to fetch raindrops for ${m.folderName}: ${error}`);
       }
     }
@@ -416,10 +413,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         for (const b of children) browserLoc.set(b.id, { node: b, mappingId: m.id });
       } catch (error) {
         unavailable.add(m.id);
-        someFolderUnread = true;
         logger.warn(`Failed to read browser folder for ${m.folderName}, skipping mapping`, error);
       }
     }
+
+    // An item missing from the snapshot may sit in a place that was not read. An
+    // unavailable mapping or a failed tree walk can also hide new, still unmapped
+    // subfolders and child collections, so either one counts for both sides.
+    const snapshotIncomplete = treeWalkFailed || unavailable.size > 0;
 
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
     const allLinks = await getBookmarkLinks();
@@ -431,14 +432,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       if ((bLoc && unavailable.has(bLoc.mappingId)) || (rLoc && unavailable.has(rLoc.mappingId))) {
         continue;
       }
-      if (!rLoc && someCollectionUnread) continue; // maybe moved there → retry next pass
+      if (!rLoc && snapshotIncomplete) continue; // maybe moved there → retry next pass
 
       if (!bLoc) {
         // Not under any mapped folder. Deleted, or moved out of synced scope
         // (both mean "absent"), or an unreadable state — verify fail-closed.
         try {
           await browser.bookmarks.get(link.firefoxId); // alive → departed scope → absent
-          if (someFolderUnread) continue; // maybe moved there → retry next pass
+          if (snapshotIncomplete) continue; // maybe moved there → retry next pass
         } catch (error) {
           if (!isBookmarkNotFoundError(error)) continue; // can't verify → retry next pass
         }

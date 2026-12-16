@@ -213,3 +213,56 @@ describe("bookmark moved into another mapped folder", () => {
     expect(result.deletedInRaindrop).toBe(1);
   });
 });
+
+describe("item moved into a new place that could not be mapped", () => {
+  it("deletes nothing when no collection could be created for the new subfolder", async () => {
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
+      if (folderId === "folder-source") return [{ id: "folder-new", title: "new", parentId: folderId }];
+      return [];
+    });
+    api.getAllRaindropsInCollection.mockImplementation(async (id: number) =>
+      id === 42 ? [{ _id: 7, link: URL, title: TITLE, collection: { $id: id } } as unknown as Raindrop] : []
+    );
+    api.createCollection.mockRejectedValue(new Error("network error"));
+
+    const result = await reconcileAllMappings();
+
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(result.deletedInRaindrop).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("deletes nothing when no folder could be created for the new child collection", async () => {
+    pairLocation("folder-source", 44);
+    api.getAllCollections.mockResolvedValue([
+      { _id: 42, title: "source", parent: null },
+      { _id: 43, title: "target", parent: null },
+      { _id: 44, title: "new", parent: { $id: 43 } },
+    ] as unknown as Collection[]);
+    browserMock.bookmarks.create.mockRejectedValue(new Error("write error"));
+
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(result.deletedInBrowser).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("deletes nothing when the new subfolder is under a mapping whose collection is missing from the list", async () => {
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
+      if (folderId === "folder-target") return [{ id: "folder-new", title: "new", parentId: folderId }];
+      return [];
+    });
+    api.getAllRaindropsInCollection.mockResolvedValue([
+      { _id: 7, link: URL, title: TITLE, collection: { $id: 42 } } as unknown as Raindrop,
+    ]);
+    api.getAllCollections.mockResolvedValue([{ _id: 42, title: "source", parent: null }] as unknown as Collection[]);
+    api.getCollection.mockResolvedValue({ _id: 43, title: "target", parent: null } as unknown as Collection);
+
+    const result = await reconcileAllMappings();
+
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(result.deletedInRaindrop).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+});
