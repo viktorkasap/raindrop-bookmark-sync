@@ -274,6 +274,8 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
 const RECONCILE_LOCK_KEY = "reconcile_lock";
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
 const RECONCILE_LOCK_RENEWAL = 60 * 1000;
+// A hung pass never releases its lock, so renewal must not go on forever.
+const RECONCILE_LOCK_MAX_RENEWAL = 60 * 60 * 1000;
 
 async function writeReconcileLock(): Promise<void> {
   await browser.storage.local.set({
@@ -290,8 +292,13 @@ async function acquireReconcileLock(): Promise<(() => Promise<void>) | null> {
 
   // A timer, not an alarm: it must stop together with a killed worker, so that
   // the lock of an interrupted pass still expires.
+  const startedAt = Date.now();
   let renewal = Promise.resolve();
   const timer = setInterval(() => {
+    if (Date.now() - startedAt > RECONCILE_LOCK_MAX_RENEWAL) {
+      clearInterval(timer);
+      return;
+    }
     renewal = writeReconcileLock().catch((error) => logger.warn("Failed to renew the reconcile lock", error));
   }, RECONCILE_LOCK_RENEWAL);
 

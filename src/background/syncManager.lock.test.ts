@@ -89,6 +89,21 @@ describe("a pass that was interrupted", () => {
   });
 });
 
+describe("a pass that never ends", () => {
+  it("stops blocking the next one after about an hour", async () => {
+    browserMock.bookmarks.getChildren.mockReturnValue(new Promise(() => {}));
+    void reconcileAllMappings();
+    await vi.advanceTimersByTimeAsync(50 * MINUTE);
+    await reconcileAllMappings();
+    expect(api.getAllCollections).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    void reconcileAllMappings();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.getAllCollections).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("a finished pass", () => {
   it.each([
     ["succeeded", () => {}],
@@ -103,7 +118,7 @@ describe("a finished pass", () => {
   });
 
   it("leaves no lock behind when a renewal is still being written", async () => {
-    readTakes(1.5);
+    readTakes(4.5);
     const pass = reconcileAllMappings();
     await vi.advanceTimersByTimeAsync(0.5 * MINUTE);
     const write = browserMock.storage.local.set.getMockImplementation()!;
@@ -119,7 +134,7 @@ describe("a finished pass", () => {
   });
 
   it("leaves no lock behind when a renewal fails", async () => {
-    readTakes(1.5);
+    readTakes(4.5);
     const pass = reconcileAllMappings();
     await vi.advanceTimersByTimeAsync(0.5 * MINUTE);
     const write = browserMock.storage.local.set.getMockImplementation()!;
