@@ -30,6 +30,7 @@ import {
   deleteRaindrop,
   deleteCollection,
   getCollection,
+  getRaindrop,
   getCurrentUser,
 } from "./raindropApi";
 import { setSyncing } from "./bookmarkListeners";
@@ -96,11 +97,11 @@ export async function performInitialSync(mapping: FolderMapping): Promise<Initia
 // Distinguish a genuine "bookmark does not exist" rejection from a transient
 // error, so deletion catch-up can fail closed. Messages differ per
 // browser: Firefox "Bookmark not found"; Chrome "Can't find bookmark for id.".
-// A Raindrop API error carrying HTTP 404 — the collection genuinely does not
-// exist (deleted). apiRequest attaches `.status` to the thrown error. Used to
-// confirm a deletion before acting, so an incomplete collections list or a
-// transient/network error never triggers a destructive folder removal.
-function isCollectionNotFoundError(error: unknown): boolean {
+// A Raindrop API error carrying HTTP 404 — the collection or raindrop genuinely
+// does not exist (deleted). apiRequest attaches `.status` to the thrown error. Used to
+// confirm a deletion before acting, so an incomplete list or a
+// transient/network error never triggers a destructive removal.
+function isRaindropApiNotFoundError(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { status?: number }).status === 404;
 }
 
@@ -165,7 +166,7 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
       await deleteCollection(mapping.raindropCollectionId);
       collectionGone = true;
     } catch (error) {
-      if (isCollectionNotFoundError(error)) {
+      if (isRaindropApiNotFoundError(error)) {
         // Already gone (cascaded by an ancestor deleted earlier this pass).
         collectionGone = true;
       } else {
@@ -235,7 +236,7 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
       await getCollection(mapping.raindropCollectionId);
       continue; // collection actually exists → cache was incomplete → keep
     } catch (error) {
-      if (!isCollectionNotFoundError(error)) {
+      if (!isRaindropApiNotFoundError(error)) {
         logger.warn(
           `Keeping "${mapping.folderName}" — collection ${mapping.raindropCollectionId} existence check failed (non-404), not treating as deleted`,
           error
@@ -379,6 +380,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     const allMappings = await getFolderMappings();
     const mappingById = new Map(allMappings.map((m) => [m.id, m]));
     const existingCollectionIds = new Set(collectionsCache.map((c) => c._id));
+    const mappedCollectionIds = new Set(allMappings.map((m) => m.raindropCollectionId));
 
     // ---- Snapshot both sides globally (cross-mapping move detection) ----
     // A mapping whose side could not be read is UNAVAILABLE: its links are
@@ -442,6 +444,20 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
           if (snapshotIncomplete) continue;
         } catch (error) {
           if (!isBookmarkNotFoundError(error)) continue; // can't verify → retry next pass
+        }
+      }
+
+      if (!rLoc) {
+        // Raindrops deleted while the pages are read shift the rest, so a live
+        // raindrop can be absent from a read that reported no error.
+        try {
+          const raindrop = await getRaindrop(link.raindropId);
+          if (mappedCollectionIds.has(raindrop.collection.$id)) continue;
+        } catch (error) {
+          if (!isRaindropApiNotFoundError(error)) {
+            recordError("fetch", `Could not check whether "${link.title}" was deleted in Raindrop: ${error}`);
+            continue;
+          }
         }
       }
 

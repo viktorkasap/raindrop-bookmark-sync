@@ -92,7 +92,7 @@ const api = ky.create({
       (error: HTTPError) => {
         if (error.response) {
           // Attach the HTTP status code directly on the thrown error so
-          // downstream consumers (e.g. syncManager's isCollectionNotFoundError)
+          // downstream consumers (e.g. syncManager's isRaindropApiNotFoundError)
           // can read `error.status` without knowing about ky's HTTPError shape.
           // ky only exposes status at error.response.status, so we mirror it
           // to the top level here.

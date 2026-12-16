@@ -46,6 +46,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
     deleteRaindrop: vi.fn(),
     deleteCollection: vi.fn(),
     getCollection: vi.fn(),
+    getRaindrop: vi.fn(),
     getCurrentUser: vi.fn(),
   };
   return { store, browserMock, api };
@@ -105,6 +106,7 @@ function seedStorage(): void {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.getRaindrop.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
   browserMock.storage.local.get.mockImplementation(async (key: string) => (key in store ? { [key]: store[key] } : {}));
   browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
     Object.assign(store, items);
