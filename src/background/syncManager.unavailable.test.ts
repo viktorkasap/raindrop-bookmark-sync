@@ -116,8 +116,7 @@ describe("raindrop moved into another mapped collection", () => {
     expect(result.deletedInBrowser).toBe(0);
   });
 
-  // Known defect (issue #14): expected to fail until fixed, then drop `.fails`.
-  it.fails("deletes nothing when the target collection fails to load", async () => {
+  it("deletes nothing when the target collection fails to load", async () => {
     const load = api.getAllRaindropsInCollection.getMockImplementation()!;
     api.getAllRaindropsInCollection.mockImplementation(async (id: number) => {
       if (id === 43) throw new Error("network error");
@@ -129,6 +128,32 @@ describe("raindrop moved into another mapped collection", () => {
     expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
     expect(result.deletedInBrowser).toBe(0);
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("deletes nothing when the target collection is missing from the collections list", async () => {
+    api.getAllCollections.mockResolvedValue([{ _id: 42, title: "source", parent: null }] as unknown as Collection[]);
+    api.getCollection.mockResolvedValue({ _id: 43, title: "target", parent: null } as unknown as Collection);
+
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(result.deletedInBrowser).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("moves the bookmark on the next pass, once the target collection loads", async () => {
+    const load = api.getAllRaindropsInCollection.getMockImplementation()!;
+    api.getAllRaindropsInCollection.mockImplementation(async (id: number) => {
+      if (id === 43) throw new Error("network error");
+      return load(id);
+    });
+    await reconcileAllMappings();
+    api.getAllRaindropsInCollection.mockImplementation(load);
+
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.move).toHaveBeenCalledWith("bm-1", { parentId: "folder-target" });
+    expect(result.createdInBrowser + result.createdInRaindrop).toBe(0);
   });
 });
 
@@ -143,8 +168,7 @@ describe("bookmark moved into another mapped folder", () => {
     expect(result.deletedInRaindrop).toBe(0);
   });
 
-  // Known defect (issue #14): expected to fail until fixed, then drop `.fails`.
-  it.fails("deletes nothing when the target folder cannot be read", async () => {
+  it("deletes nothing when the target folder cannot be read", async () => {
     const read = browserMock.bookmarks.getChildren.getMockImplementation()!;
     browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
       if (folderId === "folder-target") throw new Error("read error");
@@ -156,5 +180,36 @@ describe("bookmark moved into another mapped folder", () => {
     expect(api.deleteRaindrop).not.toHaveBeenCalled();
     expect(result.deletedInRaindrop).toBe(0);
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
+
+  it("moves the raindrop on the next pass, once the target folder is readable", async () => {
+    const read = browserMock.bookmarks.getChildren.getMockImplementation()!;
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
+      if (folderId === "folder-target") throw new Error("read error");
+      return read(folderId);
+    });
+    await reconcileAllMappings();
+    browserMock.bookmarks.getChildren.mockImplementation(read);
+
+    const result = await reconcileAllMappings();
+
+    expect(api.updateRaindrop).toHaveBeenCalledWith(7, { link: URL, title: TITLE, collection: { $id: 43 } });
+    expect(result.createdInBrowser + result.createdInRaindrop).toBe(0);
+  });
+
+  it("still deletes the raindrop of a deleted bookmark while another folder cannot be read", async () => {
+    browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) => {
+      if (folderId === "folder-target") throw new Error("read error");
+      return [];
+    });
+    browserMock.bookmarks.get.mockImplementation(async (id: string) => {
+      if (id === "bm-1") throw new Error("Bookmark not found");
+      return [{ id, title: "x" }];
+    });
+
+    const result = await reconcileAllMappings();
+
+    expect(api.deleteRaindrop).toHaveBeenCalledWith(7);
+    expect(result.deletedInRaindrop).toBe(1);
   });
 });
