@@ -451,8 +451,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         // Raindrops deleted while the pages are read shift the rest, so a live
         // raindrop can be absent from a read that reported no error.
         try {
-          const raindrop = await getRaindrop(link.raindropId);
-          if (mappedCollectionIds.has(raindrop.collection.$id)) continue;
+          const collectionId = (await getRaindrop(link.raindropId)).collection.$id;
+          if (typeof collectionId !== "number") throw new Error("the answer has no collection id");
+          if (mappedCollectionIds.has(collectionId)) continue;
         } catch (error) {
           if (!isRaindropApiNotFoundError(error)) {
             recordError("fetch", `Could not check whether "${link.title}" was deleted in Raindrop: ${error}`);

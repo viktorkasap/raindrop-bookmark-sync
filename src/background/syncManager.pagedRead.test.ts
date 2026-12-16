@@ -1,7 +1,7 @@
 // Deletion safety when a collection changes while its pages are being read.
 // Boundary mocks: webextension-polyfill + global fetch; the API client is real.
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { BookmarkLink } from "../types/storage";
 import { STORAGE_KEYS, DEFAULT_SYNC_SETTINGS } from "../types/storage";
 import { computeBookmarkHash } from "../utils/hash";
@@ -37,7 +37,7 @@ interface Item {
 
 let raindrops: Item[]; // collection 42, the mapped one
 let elsewhere: Map<number, number>; // raindrop id → its collection outside the mapping
-let checkStatus: number;
+let failedCheck: (() => Response) | null; // replaces the answer to GET /raindrop/{id}
 let bookmarks: Item[];
 let afterPage: (page: number) => void;
 
@@ -52,7 +52,13 @@ async function raindropServer(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace("/rest/v1", "");
   if (request.method === "GET" && path === "/collections") {
-    return json({ result: true, items: [{ _id: 42, title: "source", parent: null }] });
+    return json({
+      result: true,
+      items: [
+        { _id: 42, title: "source", parent: null },
+        { _id: 77, title: "not mapped", parent: null },
+      ],
+    });
   }
   if (request.method === "GET" && path === "/collections/childrens") return json({ result: true, items: [] });
   if (request.method === "GET" && path === "/raindrops/42") {
@@ -73,7 +79,7 @@ async function raindropServer(request: Request): Promise<Response> {
       elsewhere.set(id, TRASH);
       return json({ result: true });
     }
-    if (checkStatus !== 200) return json({ result: false }, checkStatus);
+    if (failedCheck) return failedCheck();
     const collectionId = inCollection ? 42 : elsewhere.get(id);
     if (collectionId === undefined) return json({ result: false, errorMessage: "Not found" }, 404);
     return json({ result: true, item: { _id: id, collection: { $id: collectionId }, removed: collectionId === TRASH } });
@@ -134,7 +140,7 @@ beforeEach(() => {
   ];
   afterPage = () => {};
   elsewhere = new Map();
-  checkStatus = 200;
+  failedCheck = null;
   fetchMock.mockImplementation(raindropServer);
   browserMock.storage.local.get.mockImplementation(async (key: string) => (key in store ? { [key]: store[key] } : {}));
   browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
@@ -151,6 +157,8 @@ beforeEach(() => {
     bookmarks = bookmarks.filter((b) => `bm-${b.id}` !== id);
   });
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe("raindrop deleted between two page requests", () => {
   it("keeps the bookmark of an unread raindrop that still exists", async () => {
@@ -229,12 +237,23 @@ describe("raindrop missing from a complete read", () => {
     expect(bookmarkIds()).toEqual(raindrops.map((r) => r.id));
   });
 
-  it("keeps the bookmark and reports an error when the raindrop cannot be checked", async () => {
+  it.each([
+    ["is 401", () => json({ result: false }, 401)],
+    ["is 403", () => json({ result: false }, 403)],
+    ["is 500", () => json({ result: false }, 500)],
+    ["has result false", () => json({ result: false })],
+    ["has no item", () => json({ result: true })],
+    ["has no collection", () => json({ result: true, item: { _id: 1 } })],
+    ["has no collection id", () => json({ result: true, item: { _id: 1, collection: {} } })],
+  ])("keeps the bookmark and reports an error when the answer to the check %s", async (_case, answer) => {
+    vi.useFakeTimers(); // the client waits before it retries a 500
     syncedItems(51);
     moveRaindrop(1, TRASH);
-    checkStatus = 403;
+    failedCheck = answer;
 
-    const result = await reconcileAllMappings();
+    const pass = reconcileAllMappings();
+    await vi.runAllTimersAsync();
+    const result = await pass;
 
     expect(bookmarkIds()).toContain(1);
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(51);
