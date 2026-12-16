@@ -273,19 +273,33 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
 // restarts.
 const RECONCILE_LOCK_KEY = "reconcile_lock";
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
+const RECONCILE_LOCK_RENEWAL = 60 * 1000;
 
-async function acquireReconcileLock(): Promise<boolean> {
-  const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
-  const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
-  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+async function writeReconcileLock(): Promise<void> {
   await browser.storage.local.set({
     [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
   });
-  return true;
 }
 
-async function releaseReconcileLock(): Promise<void> {
-  await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+// Returns the function that releases the lock, or null when another pass holds it.
+async function acquireReconcileLock(): Promise<(() => Promise<void>) | null> {
+  const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
+  const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
+  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return null;
+  await writeReconcileLock();
+
+  // A timer, not an alarm: it must stop together with a killed worker, so that
+  // the lock of an interrupted pass still expires.
+  let renewal = Promise.resolve();
+  const timer = setInterval(() => {
+    renewal = writeReconcileLock().catch((error) => logger.warn("Failed to renew the reconcile lock", error));
+  }, RECONCILE_LOCK_RENEWAL);
+
+  return async () => {
+    clearInterval(timer);
+    await renewal; // a renewal that lands after the removal would lock out the next pass
+    await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+  };
 }
 
 // One shape for every link the reconcile creates — keeps the BookmarkLink
@@ -338,7 +352,8 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     errors: [],
   };
 
-  if (!(await acquireReconcileLock())) {
+  const releaseReconcileLock = await acquireReconcileLock();
+  if (!releaseReconcileLock) {
     logger.debug("Reconcile already in progress (lock held), skipping");
     return result;
   }
