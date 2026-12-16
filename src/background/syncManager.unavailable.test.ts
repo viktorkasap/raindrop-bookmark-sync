@@ -275,7 +275,6 @@ describe("item moved into a new place that could not be mapped", () => {
       { _id: 42, title: "source", parent: null },
       { _id: 43, title: "child", parent: { $id: 42 } },
     ] as unknown as Collection[]);
-    // "folder-child" was moved out of "folder-source"; the bookmark is in its new subfolder.
     browserMock.bookmarks.getChildren.mockImplementation(async (folderId: string) =>
       folderId === "folder-child" ? [{ id: "folder-new", title: "new", parentId: folderId }] : []
     );

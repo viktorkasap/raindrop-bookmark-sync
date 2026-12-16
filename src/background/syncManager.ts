@@ -417,9 +417,8 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       }
     }
 
-    // An item missing from the snapshot may sit in a place that was not read. An
-    // unavailable mapping or a failed tree walk can also hide new, still unmapped
-    // subfolders and child collections, so either one counts for both sides.
+    // One flag for both sides: an unread folder can also hide a new child
+    // collection that has no mapping yet, and the other way round.
     const snapshotIncomplete = treeWalkFailed || unavailable.size > 0;
 
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
@@ -432,14 +431,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       if ((bLoc && unavailable.has(bLoc.mappingId)) || (rLoc && unavailable.has(rLoc.mappingId))) {
         continue;
       }
-      if (!rLoc && snapshotIncomplete) continue; // maybe moved there → retry next pass
+      if (!rLoc && snapshotIncomplete) continue;
 
       if (!bLoc) {
         // Not under any mapped folder. Deleted, or moved out of synced scope
         // (both mean "absent"), or an unreadable state — verify fail-closed.
         try {
           await browser.bookmarks.get(link.firefoxId); // alive → departed scope → absent
-          if (snapshotIncomplete) continue; // maybe moved there → retry next pass
+          if (snapshotIncomplete) continue;
         } catch (error) {
           if (!isBookmarkNotFoundError(error)) continue; // can't verify → retry next pass
         }
@@ -804,7 +803,6 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
           try {
             [browserFolder] = await browser.bookmarks.get(childMapping.firefoxFolderId);
           } catch (error) {
-            // Skipping on a failed read would silently leave the subtree unmapped.
             if (!isBookmarkNotFoundError(error)) throw error;
             browserFolder = undefined;
           }
