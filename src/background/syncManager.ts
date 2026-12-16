@@ -364,10 +364,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     const collectionsCache = await getAllCollections();
     await propagateRaindropCollectionDeletions(collectionsCache);
 
+    let treeWalkFailed = false;
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
       try {
         await reconcileFolderTree(root, collectionsCache);
       } catch (error) {
+        treeWalkFailed = true;
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
         recordError("folder", msg);
         logger.error(msg);
@@ -415,6 +417,10 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       }
     }
 
+    // One flag for both sides: an unread folder can also hide a new child
+    // collection that has no mapping yet, and the other way round.
+    const snapshotIncomplete = treeWalkFailed || unavailable.size > 0;
+
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
     const allLinks = await getBookmarkLinks();
     for (const link of allLinks) {
@@ -425,12 +431,14 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       if ((bLoc && unavailable.has(bLoc.mappingId)) || (rLoc && unavailable.has(rLoc.mappingId))) {
         continue;
       }
+      if (!rLoc && snapshotIncomplete) continue;
 
       if (!bLoc) {
         // Not under any mapped folder. Deleted, or moved out of synced scope
         // (both mean "absent"), or an unreadable state — verify fail-closed.
         try {
           await browser.bookmarks.get(link.firefoxId); // alive → departed scope → absent
+          if (snapshotIncomplete) continue;
         } catch (error) {
           if (!isBookmarkNotFoundError(error)) continue; // can't verify → retry next pass
         }
@@ -794,7 +802,8 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
         if (!browserFolder) {
           try {
             [browserFolder] = await browser.bookmarks.get(childMapping.firefoxFolderId);
-          } catch {
+          } catch (error) {
+            if (!isBookmarkNotFoundError(error)) throw error;
             browserFolder = undefined;
           }
         }
