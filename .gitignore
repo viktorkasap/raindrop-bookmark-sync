@@ -25,10 +25,3 @@ npm-debug.log*
 # Environment
 .env
 .env.local
-
-# Local-only workspace & tooling (not published)
-.ai/
-.claude/
-*.local.md
-.mcp.json
-/docs/
