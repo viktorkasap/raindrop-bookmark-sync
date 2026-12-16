@@ -392,6 +392,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       if (!existingCollectionIds.has(m.raindropCollectionId)) {
         logger.warn(`Collection ${m.raindropCollectionId} ("${m.raindropCollectionName}") not in cache, skipping mapping ${m.folderName}`);
         unavailable.add(m.id);
+        recordError("fetch", `Collection "${m.raindropCollectionName}" is missing from the Raindrop list. Its folder was not synced.`);
         continue;
       }
       try {

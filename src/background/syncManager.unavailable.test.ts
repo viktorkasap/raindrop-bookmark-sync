@@ -295,3 +295,27 @@ describe("item moved into a new place that could not be mapped", () => {
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
   });
 });
+
+describe("mapped collection missing from the list", () => {
+  const message = 'Collection "target" is missing from the Raindrop list. Its folder was not synced.';
+
+  it("reports an error until the collection is listed again", async () => {
+    pairLocation("folder-source", 42);
+    const bothCollections = await api.getAllCollections();
+    api.getAllCollections.mockResolvedValue([{ _id: 42, title: "source", parent: null }] as unknown as Collection[]);
+    api.getCollection.mockRejectedValue(new Error("forbidden"));
+
+    const result = await reconcileAllMappings();
+
+    expect(result.errors).toEqual([message]);
+    expect(store[STORAGE_KEYS.SYNC_ERRORS]).toEqual([{ type: "fetch", message }]);
+    expect(store[STORAGE_KEYS.SYNC_STATS]).toMatchObject({ lastSyncStatus: "partial" });
+    expect(browserMock.bookmarks.removeTree).not.toHaveBeenCalled();
+
+    api.getAllCollections.mockResolvedValue(bothCollections);
+    await reconcileAllMappings();
+
+    expect(store[STORAGE_KEYS.SYNC_ERRORS]).toEqual([]);
+    expect(store[STORAGE_KEYS.SYNC_STATS]).toMatchObject({ lastSyncStatus: "success" });
+  });
+});
