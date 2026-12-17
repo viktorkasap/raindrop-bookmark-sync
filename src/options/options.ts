@@ -569,7 +569,7 @@ async function addMapping(): Promise<void> {
     const syncResult = syncResponse.data as InitialSyncResult;
 
     if (syncResult.busy) {
-      showToast("Mapping added. A sync is already running, so this folder will be synced by the next one.");
+      showToast("Mapping added. A sync is already running. When it finishes, press Sync Now to sync this folder.");
     } else if (syncResult.errors && syncResult.errors.length > 0) {
       showToast(`Mapping added, but some bookmarks failed to sync: ${syncResult.errors.join("; ")}`, true);
     } else {

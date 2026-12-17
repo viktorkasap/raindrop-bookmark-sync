@@ -45,7 +45,7 @@ describe("Options Add Mapping feedback", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(el("sync-status-msg").textContent).toBe(
-      "Mapping added. A sync is already running, so this folder will be synced by the next one."
+      "Mapping added. A sync is already running. When it finishes, press Sync Now to sync this folder."
     );
   });
 });
