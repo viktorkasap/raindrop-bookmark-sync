@@ -25,6 +25,8 @@ const versionEl = document.getElementById("version")!;
 // State
 let isSyncing = false;
 
+const BUSY_MESSAGE_DURATION = 3000;
+
 // Initialize popup
 async function initialize(): Promise<void> {
   // Set version
@@ -198,6 +200,9 @@ function setupEventListeners(): void {
 
       if (!response.success) {
         // Sync failed — status will be visible in UI
+      } else if ((response.data as { busy?: boolean }).busy) {
+        syncNowBtn.textContent = "Sync is already running";
+        await new Promise((resolve) => setTimeout(resolve, BUSY_MESSAGE_DURATION));
       }
     } finally {
       isSyncing = false;
