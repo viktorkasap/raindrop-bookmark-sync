@@ -19,6 +19,7 @@ import {
   getSyncStats,
   setSyncErrors,
   isAuthenticated as checkIsAuthenticated,
+  withStorageLock,
 } from "./storage";
 import {
   getAllCollections,
@@ -309,24 +310,24 @@ async function writeReconcileLock(id: string): Promise<void> {
  * writes anything; the check throws when the lock is lost.
  */
 async function withReconcileLock<T>(pass: (checkLock: LockCheck) => Promise<T>): Promise<T | null> {
-  const current = await readReconcileLock();
-  if (current && Date.now() - current.timestamp < RECONCILE_LOCK_TIMEOUT) return null;
   const id = generateId();
   const isHeld = async () => (await readReconcileLock())?.id === id;
-  await writeReconcileLock(id);
-  if (!(await isHeld())) return null; // another pass took it at the same moment
+  const acquired = await withStorageLock(async () => {
+    const current = await readReconcileLock();
+    if (current && Date.now() - current.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+    await writeReconcileLock(id);
+    return true;
+  });
+  if (!acquired) return null;
 
   // A timer, not an alarm: it must stop together with a killed worker, so that
   // the lock of an interrupted pass still expires.
   let idleRenewals = 0;
-  let renewals = Promise.resolve();
   const timer = setInterval(() => {
     if (++idleRenewals > RECONCILE_LOCK_MAX_IDLE_RENEWALS) return;
-    renewals = renewals
-      .then(async () => {
-        if (await isHeld()) await writeReconcileLock(id);
-      })
-      .catch((error) => logger.warn("Failed to renew the reconcile lock", error));
+    withStorageLock(async () => {
+      if (await isHeld()) await writeReconcileLock(id);
+    }).catch((error) => logger.warn("Failed to renew the reconcile lock", error));
   }, RECONCILE_LOCK_RENEWAL);
 
   setSyncing(true);
@@ -338,8 +339,9 @@ async function withReconcileLock<T>(pass: (checkLock: LockCheck) => Promise<T>):
   } finally {
     setSyncing(false);
     clearInterval(timer);
-    await renewals; // a renewal that lands after the removal would lock out the next pass
-    if (await isHeld()) await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+    await withStorageLock(async () => {
+      if (await isHeld()) await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+    });
   }
 }
 

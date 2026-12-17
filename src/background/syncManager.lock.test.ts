@@ -8,7 +8,7 @@ import { computeBookmarkHash } from "../utils/hash";
 const { store, browserMock, api } = vi.hoisted(() => ({
   store: {} as Record<string, unknown>,
   browserMock: {
-    storage: { local: { get: vi.fn(), set: vi.fn(), remove: vi.fn() } },
+    storage: { local: { get: vi.fn(), set: vi.fn(), remove: vi.fn(), clear: vi.fn() } },
     bookmarks: {
       get: vi.fn(),
       getChildren: vi.fn(),
@@ -32,6 +32,7 @@ const { store, browserMock, api } = vi.hoisted(() => ({
 vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 vi.mock("./raindropApi", () => api);
 
+import { resetLocalState } from "./storage";
 import { performFullResync, performInitialSync, reconcileAllMappings } from "./syncManager";
 
 const MINUTE = 60 * 1000;
@@ -58,6 +59,9 @@ beforeEach(() => {
   });
   browserMock.storage.local.remove.mockImplementation(async (key: string) => {
     delete store[key];
+  });
+  browserMock.storage.local.clear.mockImplementation(async () => {
+    for (const key of Object.keys(store)) delete store[key];
   });
   browserMock.bookmarks.get.mockImplementation(async (id: string) => [{ id, title: "source" }]);
   browserMock.bookmarks.getChildren.mockResolvedValue([]);
@@ -377,6 +381,21 @@ describe("two passes that start at the same moment", () => {
     expect(results.filter((result) => result.busy)).toHaveLength(1);
     expect(api.getAllCollections).toHaveBeenCalledTimes(1);
   });
+
+  it("only one of them runs when the storage saves the second lock later", async () => {
+    let lockWrites = 0;
+    const write = browserMock.storage.local.set.getMockImplementation()!;
+    browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
+      if ("reconcile_lock" in items && ++lockWrites === 2) await new Promise((resolve) => setTimeout(resolve, 1000));
+      return write(items);
+    });
+
+    const passes = Promise.all([reconcileAllMappings(), reconcileAllMappings()]);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect((await passes).filter((result) => result.busy)).toHaveLength(1);
+    expect(api.getAllCollections).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("the computer slept during a pass", () => {
@@ -399,7 +418,27 @@ describe("Disconnect during a pass", () => {
     readTakes(3);
     const pass = reconcileAllMappings().catch((error) => String(error));
     await vi.advanceTimersByTimeAsync(0.5 * MINUTE);
-    for (const key of Object.keys(store)) delete store[key];
+    void resetLocalState();
+
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(await pass).toContain("The sync was stopped");
+
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(store).toEqual({});
+  });
+
+  it("stops the pass even when the lock is being renewed at that moment", async () => {
+    deletedRaindrops(3);
+    readTakes(3);
+    const pass = reconcileAllMappings().catch((error) => String(error));
+    await vi.advanceTimersByTimeAsync(0.5 * MINUTE);
+    browserMock.storage.local.get.mockImplementationOnce(async (key: string) => {
+      const lock = store[key];
+      await new Promise((resolve) => setTimeout(resolve, 0.2 * MINUTE));
+      return { [key]: lock };
+    });
+    await vi.advanceTimersByTimeAsync(0.6 * MINUTE);
+    void resetLocalState();
 
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(await pass).toContain("The sync was stopped");
