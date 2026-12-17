@@ -18,8 +18,8 @@ import { logger } from "../utils/logger";
 // ==================== Storage Lock ====================
 
 /**
- * Serializes the bookmark-link mutations below and resetLocalState; other
- * storage.local writes do not take it. Thin wrapper over async-mutex;
+ * Serializes the bookmark-link mutations below, resetLocalState and the sync
+ * lock; other storage.local writes do not take it. Thin wrapper over async-mutex;
  * runExclusive releases the lock on both resolve and reject, so a failing task
  * cannot wedge the lock.
  */
@@ -32,6 +32,11 @@ class StorageLock {
 }
 
 const storageLock = new StorageLock();
+
+/** For the sync lock in syncManager: Disconnect must not land between its read and its write. */
+export function withStorageLock<T>(task: () => Promise<T>): Promise<T> {
+  return storageLock.run(task);
+}
 
 // ==================== API Token ====================
 

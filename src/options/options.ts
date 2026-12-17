@@ -231,13 +231,17 @@ function armConfirm(btn: HTMLButtonElement, confirmText: string, action: () => v
   armTimers.set(btn, timer);
 }
 
+const SYNC_BUSY_MESSAGE = "A sync is already running. Try again when it finishes.";
+
 // Honest "Sync Now" summary from the triggerSync result — real counts, not a
 // blanket "completed successfully" that lies when nothing happened.
 function summarizeSync(data: unknown): string {
   const d = (data ?? {}) as {
+    busy?: boolean;
     push?: { created?: number; updated?: number; deleted?: number; errors?: string[] };
     pull?: { created?: number; updated?: number; deleted?: number; errors?: string[] };
   };
+  if (d.busy) return SYNC_BUSY_MESSAGE;
   const push = d.push ?? {};
   const pull = d.pull ?? {};
   const pulled = pull.created ?? 0;
@@ -564,7 +568,9 @@ async function addMapping(): Promise<void> {
 
     const syncResult = syncResponse.data as InitialSyncResult;
 
-    if (syncResult.errors && syncResult.errors.length > 0) {
+    if (syncResult.busy) {
+      showToast("Mapping added. A sync is already running. When it finishes, press Sync Now to sync this folder.");
+    } else if (syncResult.errors && syncResult.errors.length > 0) {
       showToast(`Mapping added, but some bookmarks failed to sync: ${syncResult.errors.join("; ")}`, true);
     } else {
       showToast(
@@ -740,8 +746,10 @@ function setupEventListeners(): void {
       try {
         const response = await sendMessage("performFullResync");
         if (response.success) {
-          const result = response.data as { success: boolean; errors: string[] };
-          if (result.success && result.errors.length === 0) {
+          const result = response.data as { success: boolean; errors: string[]; busy?: boolean };
+          if (result.busy) {
+            showToast(SYNC_BUSY_MESSAGE);
+          } else if (result.success && result.errors.length === 0) {
             showToast("Full resync completed successfully.");
           } else {
             showToast(

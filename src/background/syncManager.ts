@@ -19,6 +19,7 @@ import {
   getSyncStats,
   setSyncErrors,
   isAuthenticated as checkIsAuthenticated,
+  withStorageLock,
 } from "./storage";
 import {
   getAllCollections,
@@ -30,6 +31,7 @@ import {
   deleteRaindrop,
   deleteCollection,
   getCollection,
+  getRaindrop,
   getCurrentUser,
 } from "./raindropApi";
 import { setSyncing } from "./bookmarkListeners";
@@ -57,6 +59,7 @@ export interface InitialSyncResult {
   createdInFirefox: number;
   foldersSynced: number;
   errors: string[];
+  busy?: boolean; // another pass was running, nothing was done
 }
 
 // This is a thin wrapper over the unified three-way reconcile:
@@ -66,27 +69,22 @@ export interface InitialSyncResult {
 export async function performInitialSync(mapping: FolderMapping): Promise<InitialSyncResult> {
   logger.info(`Starting initial sync for folder: ${mapping.folderName}`);
 
-  // The subtree walk repeats inside reconcileAllMappings — accepted double
-  // work on this rare path; the wrapper needs the subtree for foldersSynced.
-  // One setSyncing envelope over both (the depth counter nests) so no
-  // bookmark event slips through between the tree walk and the engine pass.
-  const collectionsCache = await getAllCollections();
-  setSyncing(true);
-  let subtree: FolderMapping[];
-  let r: ReconcileResult;
-  try {
-    subtree = await reconcileFolderTree(mapping, collectionsCache);
-    r = await reconcileAllMappings();
-  } finally {
-    setSyncing(false);
+  // The subtree walk repeats inside the pass — accepted double work on this
+  // rare path; the wrapper needs the subtree for foldersSynced.
+  const result = await withReconcileLock(async (checkLock): Promise<InitialSyncResult> => {
+    const subtree = await reconcileFolderTree(mapping, await getAllCollections(), 0, checkLock);
+    const r = await runReconcilePass(checkLock);
+    return {
+      matched: r.adopted,
+      createdInRaindrop: r.createdInRaindrop,
+      createdInFirefox: r.createdInBrowser,
+      foldersSynced: subtree.length,
+      errors: r.errors,
+    };
+  });
+  if (!result) {
+    return { matched: 0, createdInRaindrop: 0, createdInFirefox: 0, foldersSynced: 0, errors: [], busy: true };
   }
-  const result: InitialSyncResult = {
-    matched: r.adopted,
-    createdInRaindrop: r.createdInRaindrop,
-    createdInFirefox: r.createdInBrowser,
-    foldersSynced: subtree.length,
-    errors: r.errors,
-  };
   logger.info("Initial sync completed", result);
   return result;
 }
@@ -96,11 +94,11 @@ export async function performInitialSync(mapping: FolderMapping): Promise<Initia
 // Distinguish a genuine "bookmark does not exist" rejection from a transient
 // error, so deletion catch-up can fail closed. Messages differ per
 // browser: Firefox "Bookmark not found"; Chrome "Can't find bookmark for id.".
-// A Raindrop API error carrying HTTP 404 — the collection genuinely does not
-// exist (deleted). apiRequest attaches `.status` to the thrown error. Used to
-// confirm a deletion before acting, so an incomplete collections list or a
-// transient/network error never triggers a destructive folder removal.
-function isCollectionNotFoundError(error: unknown): boolean {
+// A Raindrop API error carrying HTTP 404 — the collection or raindrop genuinely
+// does not exist (deleted). apiRequest attaches `.status` to the thrown error. Used to
+// confirm a deletion before acting, so an incomplete list or a
+// transient/network error never triggers a destructive removal.
+function isRaindropApiNotFoundError(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { status?: number }).status === 404;
 }
 
@@ -136,7 +134,7 @@ function isBookmarkNotFoundError(error: unknown): boolean {
  *
  * Returns the ids of the removed mappings.
  */
-export async function propagateBrowserFolderDeletions(): Promise<string[]> {
+export async function propagateBrowserFolderDeletions(checkLock: LockCheck = async () => {}): Promise<string[]> {
   const mappings = await getFolderMappings();
   const removedIds: string[] = [];
 
@@ -155,6 +153,7 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
       }
     }
 
+    await checkLock();
     // Confirmed: the folder no longer exists in the browser → propagate delete.
     logger.info(
       `Folder for mapping "${mapping.folderName}" (${mapping.firefoxFolderId}) was deleted in the browser — deleting Raindrop collection ${mapping.raindropCollectionId} (cascades children; raindrops → Trash) and dropping the mapping`
@@ -165,7 +164,7 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
       await deleteCollection(mapping.raindropCollectionId);
       collectionGone = true;
     } catch (error) {
-      if (isCollectionNotFoundError(error)) {
+      if (isRaindropApiNotFoundError(error)) {
         // Already gone (cascaded by an ancestor deleted earlier this pass).
         collectionGone = true;
       } else {
@@ -209,7 +208,10 @@ export async function propagateBrowserFolderDeletions(): Promise<string[]> {
  *
  * Returns the ids of the removed mappings.
  */
-export async function propagateRaindropCollectionDeletions(collectionsCache: Collection[]): Promise<string[]> {
+export async function propagateRaindropCollectionDeletions(
+  collectionsCache: Collection[],
+  checkLock: LockCheck = async () => {}
+): Promise<string[]> {
   const removedIds: string[] = [];
 
   // Too dangerous to act on an empty list — a transient wipe would mass-delete
@@ -235,7 +237,7 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
       await getCollection(mapping.raindropCollectionId);
       continue; // collection actually exists → cache was incomplete → keep
     } catch (error) {
-      if (!isCollectionNotFoundError(error)) {
+      if (!isRaindropApiNotFoundError(error)) {
         logger.warn(
           `Keeping "${mapping.folderName}" — collection ${mapping.raindropCollectionId} existence check failed (non-404), not treating as deleted`,
           error
@@ -244,6 +246,7 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
       }
     }
 
+    await checkLock();
     logger.info(
       `Collection ${mapping.raindropCollectionId} ("${mapping.raindropCollectionName}") was deleted in Raindrop — removing browser folder ${mapping.firefoxFolderId} and dropping the mapping`
     );
@@ -272,19 +275,74 @@ export async function propagateRaindropCollectionDeletions(collectionsCache: Col
 // restarts.
 const RECONCILE_LOCK_KEY = "reconcile_lock";
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
+const RECONCILE_LOCK_RENEWAL = 60 * 1000;
+// A hung pass never releases its lock, so renewal stops after this many in a
+// row without progress. Counted, not timed: the clock also runs while the
+// computer sleeps.
+const RECONCILE_LOCK_MAX_IDLE_RENEWALS = 60;
 
-async function acquireReconcileLock(): Promise<boolean> {
-  const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
-  const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
-  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
-  await browser.storage.local.set({
-    [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
-  });
-  return true;
+interface ReconcileLock {
+  id: string;
+  timestamp: number;
 }
 
-async function releaseReconcileLock(): Promise<void> {
-  await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+type LockCheck = () => Promise<void>;
+
+class SyncStoppedError extends Error {
+  constructor() {
+    super("The sync was stopped before it finished");
+  }
+}
+
+async function readReconcileLock(): Promise<ReconcileLock | undefined> {
+  return (await browser.storage.local.get(RECONCILE_LOCK_KEY))[RECONCILE_LOCK_KEY] as ReconcileLock | undefined;
+}
+
+async function writeReconcileLock(id: string): Promise<void> {
+  await browser.storage.local.set({ [RECONCILE_LOCK_KEY]: { id, timestamp: Date.now() } });
+}
+
+/**
+ * Runs `pass` under the lock, or returns null when another pass holds it.
+ *
+ * The lock can be lost while the pass runs: it expired and another pass took
+ * it, or Disconnect cleared the storage. `pass` must call `checkLock` before it
+ * writes anything; the check throws when the lock is lost.
+ */
+async function withReconcileLock<T>(pass: (checkLock: LockCheck) => Promise<T>): Promise<T | null> {
+  const id = generateId();
+  const isHeld = async () => (await readReconcileLock())?.id === id;
+  const acquired = await withStorageLock(async () => {
+    const current = await readReconcileLock();
+    if (current && Date.now() - current.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+    await writeReconcileLock(id);
+    return true;
+  });
+  if (!acquired) return null;
+
+  // A timer, not an alarm: it must stop together with a killed worker, so that
+  // the lock of an interrupted pass still expires.
+  let idleRenewals = 0;
+  const timer = setInterval(() => {
+    if (++idleRenewals > RECONCILE_LOCK_MAX_IDLE_RENEWALS) return;
+    withStorageLock(async () => {
+      if (await isHeld()) await writeReconcileLock(id);
+    }).catch((error) => logger.warn("Failed to renew the reconcile lock", error));
+  }, RECONCILE_LOCK_RENEWAL);
+
+  setSyncing(true);
+  try {
+    return await pass(async () => {
+      if (!(await isHeld())) throw new SyncStoppedError();
+      idleRenewals = 0;
+    });
+  } finally {
+    setSyncing(false);
+    clearInterval(timer);
+    await withStorageLock(async () => {
+      if (await isHeld()) await browser.storage.local.remove(RECONCILE_LOCK_KEY);
+    });
+  }
 }
 
 // One shape for every link the reconcile creates — keeps the BookmarkLink
@@ -319,14 +377,11 @@ export interface ReconcileResult {
   deletedInRaindrop: number;
   deletedInBrowser: number;
   errors: string[];
+  busy?: boolean; // another pass was running, nothing was done
 }
 
-// NOTE: no `settings.enabled` guard here — the toggle gates only the
-// AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
-// Manual "Sync Now" / "Full Resync" call this directly and must run
-// regardless.
-export async function reconcileAllMappings(): Promise<ReconcileResult> {
-  const result: ReconcileResult = {
+function emptyReconcileResult(): ReconcileResult {
+  return {
     pushed: 0,
     pulled: 0,
     createdInRaindrop: 0,
@@ -336,11 +391,21 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     deletedInBrowser: 0,
     errors: [],
   };
+}
 
-  if (!(await acquireReconcileLock())) {
-    logger.debug("Reconcile already in progress (lock held), skipping");
-    return result;
-  }
+// NOTE: no `settings.enabled` guard here — the toggle gates only the
+// AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
+// Manual "Sync Now" / "Full Resync" call this directly and must run
+// regardless.
+export async function reconcileAllMappings(): Promise<ReconcileResult> {
+  const result = await withReconcileLock(runReconcilePass);
+  if (result) return result;
+  logger.debug("Reconcile already in progress (lock held), skipping");
+  return { ...emptyReconcileResult(), busy: true };
+}
+
+async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> {
+  const result = emptyReconcileResult();
 
   // Structured errors for the UI: same messages as result.errors,
   // plus a short `type` (which operation failed) so the Options panel can show
@@ -352,23 +417,23 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     errorEntries.push({ type, message });
   };
 
-  setSyncing(true);
   try {
     // Structural passes first: folder deletions, then collection deletions.
-    await propagateBrowserFolderDeletions();
+    await propagateBrowserFolderDeletions(checkLock);
     if ((await getFolderMappings()).length === 0) {
       await setSyncErrors([]);
       return result;
     }
 
     const collectionsCache = await getAllCollections();
-    await propagateRaindropCollectionDeletions(collectionsCache);
+    await propagateRaindropCollectionDeletions(collectionsCache, checkLock);
 
     let treeWalkFailed = false;
     for (const root of (await getFolderMappings()).filter((m) => m.depth === 0)) {
       try {
-        await reconcileFolderTree(root, collectionsCache);
+        await reconcileFolderTree(root, collectionsCache, 0, checkLock);
       } catch (error) {
+        if (error instanceof SyncStoppedError) throw error;
         treeWalkFailed = true;
         const msg = `Failed to reconcile folder tree for ${root.folderName}: ${error}`;
         recordError("folder", msg);
@@ -379,6 +444,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     const allMappings = await getFolderMappings();
     const mappingById = new Map(allMappings.map((m) => [m.id, m]));
     const existingCollectionIds = new Set(collectionsCache.map((c) => c._id));
+    const mappedCollectionIds = new Set(allMappings.map((m) => m.raindropCollectionId));
 
     // ---- Snapshot both sides globally (cross-mapping move detection) ----
     // A mapping whose side could not be read is UNAVAILABLE: its links are
@@ -395,6 +461,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         recordError("fetch", `Collection "${m.raindropCollectionName}" is missing from the Raindrop list. Its folder was not synced.`);
         continue;
       }
+      await checkLock();
       try {
         const drops = await getAllRaindropsInCollection(m.raindropCollectionId);
         raindropsByMapping.set(m.id, drops);
@@ -445,6 +512,22 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         }
       }
 
+      if (!rLoc) {
+        await checkLock();
+        // Raindrops deleted while the pages are read shift the rest, so a live
+        // raindrop can be absent from a read that reported no error.
+        try {
+          const collectionId = (await getRaindrop(link.raindropId)).collection.$id;
+          if (typeof collectionId !== "number") throw new Error("the answer has no collection id");
+          if (mappedCollectionIds.has(collectionId)) continue;
+        } catch (error) {
+          if (!isRaindropApiNotFoundError(error)) {
+            recordError("fetch", `Could not check whether "${link.title}" was deleted in Raindrop: ${error}`);
+            continue;
+          }
+        }
+      }
+
       const base: BookmarkSnapshot = { hash: link.contentHash, mappingId: link.mappingId };
       const browserSnap =
         bLoc && bLoc.node.url
@@ -460,10 +543,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
           }
         : null;
 
+      const action = decideBookmarkAction(base, browserSnap, raindropSnap);
+      if (action === "none") continue;
+
+      await checkLock();
       try {
-        switch (decideBookmarkAction(base, browserSnap, raindropSnap)) {
-          case "none":
-            break;
+        switch (action) {
           case "push-update": {
             const target = mappingById.get(bLoc!.mappingId)!;
             const updates: Record<string, unknown> = {
@@ -576,6 +661,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         const match = unlinkedDropByUrl.get(normalized);
         if (match) {
           // Same URL on both sides → adopt: link them; Raindrop wins content.
+          await checkLock();
           try {
             if (computeBookmarkHash(node.url, node.title) !== computeRaindropHash(match.link, match.title)) {
               await browser.bookmarks.update(node.id, {
@@ -599,6 +685,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
         }
       }
       if (toCreate.length > 0) {
+        await checkLock();
         try {
           const created = await createRaindrops(
             toCreate.map((b) => ({
@@ -607,6 +694,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
               collection: { $id: m.raindropCollectionId },
             }))
           );
+          await checkLock();
           // Splice-match back by URL — never link the same bookmark twice.
           const remaining = [...toCreate];
           for (const createdDrop of created) {
@@ -627,6 +715,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
             result.createdInRaindrop++;
           }
         } catch (error) {
+          if (error instanceof SyncStoppedError) throw error;
           recordError("create", `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
         }
       }
@@ -638,6 +727,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
           logger.debug(`Raindrop ${r._id} URL already linked, skipping duplicate`);
           continue;
         }
+        await checkLock();
         try {
           const created = await browser.bookmarks.create({
             parentId: m.firefoxFolderId,
@@ -655,6 +745,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
       await updateFolderMapping(m.id, { lastSync: Date.now() });
     }
 
+    await checkLock();
     // Persist this pass's outcome (replace-all: clean → []). A failure to WRITE
     // the results is not a sync failure — the work already happened — so log it
     // rather than let it fall into the pass-aborted catch below and get
@@ -671,6 +762,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     logger.info("Reconcile completed", result);
     return result;
   } catch (error) {
+    await checkLock(); // without the lock the storage belongs to another pass or was cleared
     // A failure that aborted the whole pass (e.g. the collection fetch threw —
     // offline / server down / bad token). Surface it in the panel as a
     // connection error so a fully-failed background pass isn't silent.
@@ -678,9 +770,6 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     await setSyncErrors(errorEntries);
     await updateSyncStats({ lastSyncTime: Date.now(), lastSyncStatus: "failed" });
     throw error;
-  } finally {
-    setSyncing(false);
-    await releaseReconcileLock();
   }
 }
 
@@ -700,7 +789,12 @@ const MAX_SYNC_DEPTH = 20;
  *
  * Returns every mapping in the subtree, including `mapping` itself.
  */
-export async function reconcileFolderTree(mapping: FolderMapping, collectionsCache: Collection[], depth = 0): Promise<FolderMapping[]> {
+export async function reconcileFolderTree(
+  mapping: FolderMapping,
+  collectionsCache: Collection[],
+  depth = 0,
+  checkLock: LockCheck = async () => {}
+): Promise<FolderMapping[]> {
   const result: FolderMapping[] = [mapping];
 
   if (depth >= MAX_SYNC_DEPTH) {
@@ -750,6 +844,7 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
         continue;
       }
 
+      await checkLock();
       const nameMatch = getChildCollectionsOf(mapping.raindropCollectionId, collectionsCache).find(
         (c) => !mappingByCollectionId.has(c._id) && namesMatch(c.title, subfolder.title)
       );
@@ -760,6 +855,7 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
           title: subfolder.title,
           parent: { $id: mapping.raindropCollectionId },
         }));
+      await checkLock();
       if (!nameMatch) {
         collectionsCache.push(childCollection); // visible to recursion below
       }
@@ -786,6 +882,7 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
 
     for (const childCollection of childCollections) {
       const existingMapping = mappingByCollectionId.get(childCollection._id);
+      await checkLock();
 
       let childMapping: FolderMapping;
       if (existingMapping) {
@@ -858,7 +955,7 @@ export async function reconcileFolderTree(mapping: FolderMapping, collectionsCac
         await addFolderMapping(childMapping);
       }
 
-      const subtree = await reconcileFolderTree(childMapping, collectionsCache, depth + 1);
+      const subtree = await reconcileFolderTree(childMapping, collectionsCache, depth + 1, checkLock);
       result.push(...subtree);
     }
 
@@ -892,6 +989,7 @@ export async function performFullResync(): Promise<{
   success: boolean;
   results: InitialSyncResult[];
   errors: string[];
+  busy?: boolean; // another pass was running, nothing was done
 }> {
   const results: InitialSyncResult[] = [];
   const errors: string[] = [];
@@ -902,15 +1000,16 @@ export async function performFullResync(): Promise<{
     return { success: true, results: [], errors: ["No mappings configured"] };
   }
 
-  // Clear existing links
-  await saveBookmarkLinks([]);
-
   // One global pass: with the link table cleared there is no
   // baseline, so the engine unions every mapping (never deletes) and rebuilds
   // all links. Looping performInitialSync per mapping would run the same
   // global reconcile N times, attributing everything to the first mapping.
   try {
-    const r = await reconcileAllMappings();
+    const r = await withReconcileLock(async (checkLock) => {
+      await saveBookmarkLinks([]);
+      return runReconcilePass(checkLock);
+    });
+    if (!r) return { success: false, results, errors, busy: true };
     results.push({
       matched: r.adopted,
       createdInRaindrop: r.createdInRaindrop,
@@ -920,6 +1019,7 @@ export async function performFullResync(): Promise<{
     });
     errors.push(...r.errors);
   } catch (error) {
+    if (error instanceof SyncStoppedError) throw error;
     errors.push(`Full resync failed: ${error}`);
   }
 

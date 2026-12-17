@@ -50,6 +50,17 @@ describe("Options Full Resync feedback", () => {
     expect(el("full-resync-btn").disabled).toBe(false);
   });
 
+  it("says that a sync is already running", async () => {
+    browser.runtime.sendMessage.mockImplementation(async (message) =>
+      message.action === "performFullResync"
+        ? { success: true, data: { success: false, busy: true, errors: [], results: [] } }
+        : respond(message)
+    );
+    await openOptions();
+    await runFullResync();
+    expect(el("sync-status-msg").textContent).toBe("A sync is already running. Try again when it finishes.");
+  });
+
   it.each(["rejected response", "transport error"])("shows failure for %s", async (failure) => {
     browser.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.action !== "performFullResync") return respond(message);

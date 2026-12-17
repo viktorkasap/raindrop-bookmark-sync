@@ -46,6 +46,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
     deleteRaindrop: vi.fn(),
     deleteCollection: vi.fn(),
     getCollection: vi.fn(),
+    getRaindrop: vi.fn(),
     getCurrentUser: vi.fn(),
   };
   return { store, browserMock, api };
@@ -55,6 +56,7 @@ vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 vi.mock("./raindropApi", () => api);
 
 import { reconcileAllMappings } from "./syncManager";
+import { isSyncInProgress } from "./bookmarkListeners";
 
 // ---- Fixtures ----
 
@@ -105,6 +107,7 @@ function seedStorage(): void {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.getRaindrop.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
   browserMock.storage.local.get.mockImplementation(async (key: string) => (key in store ? { [key]: store[key] } : {}));
   browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
     Object.assign(store, items);
@@ -516,6 +519,22 @@ describe("reconcileAllMappings — idempotency and lock", () => {
     expect(api.updateRaindrop).not.toHaveBeenCalled();
     expect(browserMock.bookmarks.update).not.toHaveBeenCalled();
     expect(browserMock.bookmarks.create).not.toHaveBeenCalled();
+  });
+
+  it("marks the changes it makes as its own, so that they do not start another sync", async () => {
+    store[STORAGE_KEYS.BOOKMARK_LINKS] = [];
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([raindrop({ _id: 7, link: "https://example.com/", title: "Example" })]);
+    const duringChange: boolean[] = [];
+    browserMock.bookmarks.create.mockImplementation(async () => {
+      duringChange.push(isSyncInProgress());
+      return browserBookmark;
+    });
+
+    await reconcileAllMappings();
+
+    expect(duringChange).toEqual([true]);
+    expect(isSyncInProgress()).toBe(false);
   });
 
   it("fresh reconcile lock held → returns immediately without touching anything", async () => {

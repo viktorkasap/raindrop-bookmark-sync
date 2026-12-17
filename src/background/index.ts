@@ -170,6 +170,7 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
 
         try {
           const r = await reconcileAllMappings();
+          if (r.busy) return { success: true, data: { busy: true } };
 
           // Get updated stats and status
           const { getSyncStats } = await import("./storage");

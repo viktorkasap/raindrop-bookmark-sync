@@ -36,6 +36,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
     deleteRaindrop: vi.fn(),
     deleteCollection: vi.fn(),
     getCollection: vi.fn(),
+    getRaindrop: vi.fn(),
     getCurrentUser: vi.fn(),
   };
   return { store, browserMock, api };
@@ -86,6 +87,7 @@ function pairLocation(browserFolderId: string, collectionId: number): void {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.getRaindrop.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
   browserMock.storage.local.get.mockImplementation(async (key: string) => (key in store ? { [key]: store[key] } : {}));
   browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
     Object.assign(store, items);
@@ -114,6 +116,17 @@ describe("raindrop moved into another mapped collection", () => {
     expect(browserMock.bookmarks.move).toHaveBeenCalledWith("bm-1", { parentId: "folder-target" });
     expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
     expect(result.deletedInBrowser).toBe(0);
+  });
+
+  it("deletes nothing when it moved during the read and no collection returned it", async () => {
+    api.getAllRaindropsInCollection.mockResolvedValue([]);
+    api.getRaindrop.mockResolvedValue({ _id: 7, link: URL, title: TITLE, collection: { $id: 43 } } as unknown as Raindrop);
+
+    const result = await reconcileAllMappings();
+
+    expect(browserMock.bookmarks.remove).not.toHaveBeenCalled();
+    expect(result.deletedInBrowser).toBe(0);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
   });
 
   it("deletes nothing when the target collection fails to load", async () => {
