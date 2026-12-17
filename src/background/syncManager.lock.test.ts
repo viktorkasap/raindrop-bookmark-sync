@@ -318,6 +318,41 @@ describe("a pass that loses its lock right before a change", () => {
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS] ?? []).toEqual([]);
   });
 
+  it("saves no mapping for the collection it has just created", async () => {
+    browserMock.bookmarks.getChildren.mockResolvedValue([{ id: "sub", title: "Sub" }]);
+    api.createCollection.mockImplementation(async () => {
+      loseLock();
+      return { _id: 43, title: "Sub", parent: { $id: 42 } };
+    });
+
+    await expect(reconcileAllMappings()).rejects.toThrow("The sync was stopped");
+
+    expect(store[STORAGE_KEYS.FOLDER_MAPPINGS]).toHaveLength(1);
+  });
+
+  it("a first sync of a new mapping stops too", async () => {
+    browserMock.bookmarks.getChildren.mockImplementation(async () => {
+      loseLock();
+      return [{ id: "sub", title: "Sub" }];
+    });
+
+    await expect(performInitialSync((store[STORAGE_KEYS.FOLDER_MAPPINGS] as FolderMapping[])[0])).rejects.toThrow("The sync was stopped");
+
+    expect(api.createCollection).not.toHaveBeenCalled();
+  });
+
+  it("does not report a failure", async () => {
+    api.getAllCollections.mockImplementation(async () => {
+      loseLock();
+      throw new Error("offline");
+    });
+
+    await expect(reconcileAllMappings()).rejects.toThrow();
+
+    expect(store).not.toHaveProperty(STORAGE_KEYS.SYNC_STATS);
+    expect(store).not.toHaveProperty(STORAGE_KEYS.SYNC_ERRORS);
+  });
+
   it("does not report a result", async () => {
     loseLockAfterSnapshot([]);
 
@@ -401,6 +436,19 @@ describe("a request to sync while a pass runs", () => {
 
     expect(result.busy).toBe(true);
     expect(api.createCollection).not.toHaveBeenCalled();
+  });
+});
+
+describe("a full resync when no pass runs", () => {
+  it("builds the links again", async () => {
+    deletedRaindrops(1);
+    api.getAllRaindropsInCollection.mockResolvedValue([{ _id: 1, title: "Item 1", link: "https://example.com/1" }]);
+
+    const result = await performFullResync();
+
+    expect(result).toMatchObject({ success: true, results: [{ matched: 1 }] });
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+    expect((store[STORAGE_KEYS.BOOKMARK_LINKS] as { id: string }[])[0].id).not.toBe("link-1");
   });
 });
 

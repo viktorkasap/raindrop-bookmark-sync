@@ -760,7 +760,7 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
     logger.info("Reconcile completed", result);
     return result;
   } catch (error) {
-    if (error instanceof SyncStoppedError) throw error; // the storage belongs to another pass or was cleared
+    await checkLock(); // without the lock the storage belongs to another pass or was cleared
     // A failure that aborted the whole pass (e.g. the collection fetch threw —
     // offline / server down / bad token). Surface it in the panel as a
     // connection error so a fully-failed background pass isn't silent.
@@ -853,6 +853,7 @@ export async function reconcileFolderTree(
           title: subfolder.title,
           parent: { $id: mapping.raindropCollectionId },
         }));
+      await checkLock();
       if (!nameMatch) {
         collectionsCache.push(childCollection); // visible to recursion below
       }
