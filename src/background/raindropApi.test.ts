@@ -179,12 +179,16 @@ describe("a response body that never ends", () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation(async () => new Response(new ReadableStream()));
     const outcome = vi.fn();
-    getCollection(5).catch(outcome);
+    getCollection(5).catch((error) => outcome(error.message));
 
-    await vi.advanceTimersByTimeAsync(61 * 1000);
+    await vi.advanceTimersByTimeAsync(59 * 1000);
+    const { signal } = fetchMock.mock.calls[0][0] as Request;
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2 * 1000);
 
-    expect(outcome).toHaveBeenCalledTimes(1);
+    expect(outcome).toHaveBeenCalledExactlyOnceWith("Raindrop did not finish its response in time");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(signal.aborted).toBe(true);
   });
 
   it("still accepts a body that is only slow", async () => {

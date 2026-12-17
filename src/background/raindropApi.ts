@@ -121,8 +121,10 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
   // ky forbids a leading slash on the input when prefixUrl is set.
   const path = endpoint.replace(/^\//, "");
 
+  const abort = new AbortController();
   const options: Options = {
     method,
+    signal: abort.signal,
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -140,7 +142,10 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
   const bodyTimeout = request.then(
     () =>
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Raindrop did not finish its response in time")), RESPONSE_BODY_TIMEOUT);
+        timer = setTimeout(() => {
+          reject(new Error("Raindrop did not finish its response in time"));
+          abort.abort();
+        }, RESPONSE_BODY_TIMEOUT);
       })
   );
   const result = await Promise.race([request.json<T>(), bodyTimeout]).finally(() => clearTimeout(timer));
