@@ -56,6 +56,7 @@ vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 vi.mock("./raindropApi", () => api);
 
 import { reconcileAllMappings } from "./syncManager";
+import { isSyncInProgress } from "./bookmarkListeners";
 
 // ---- Fixtures ----
 
@@ -518,6 +519,22 @@ describe("reconcileAllMappings — idempotency and lock", () => {
     expect(api.updateRaindrop).not.toHaveBeenCalled();
     expect(browserMock.bookmarks.update).not.toHaveBeenCalled();
     expect(browserMock.bookmarks.create).not.toHaveBeenCalled();
+  });
+
+  it("marks the changes it makes as its own, so that they do not start another sync", async () => {
+    store[STORAGE_KEYS.BOOKMARK_LINKS] = [];
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([raindrop({ _id: 7, link: "https://example.com/", title: "Example" })]);
+    const duringChange: boolean[] = [];
+    browserMock.bookmarks.create.mockImplementation(async () => {
+      duringChange.push(isSyncInProgress());
+      return browserBookmark;
+    });
+
+    await reconcileAllMappings();
+
+    expect(duringChange).toEqual([true]);
+    expect(isSyncInProgress()).toBe(false);
   });
 
   it("fresh reconcile lock held → returns immediately without touching anything", async () => {

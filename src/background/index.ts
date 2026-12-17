@@ -179,6 +179,7 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
           return {
             success: true,
             data: {
+              busy: r.busy,
               // UI-compatible shape (popup/options read push/pull counts)
               push: {
                 created: r.createdInRaindrop,
