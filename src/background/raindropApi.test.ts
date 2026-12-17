@@ -181,9 +181,31 @@ describe("a response body that never ends", () => {
     const outcome = vi.fn();
     getCollection(5).catch(outcome);
 
-    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(61 * 1000);
 
     expect(outcome).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still accepts a body that is only slow", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(stream) {
+              setTimeout(() => {
+                stream.enqueue(new TextEncoder().encode(JSON.stringify({ result: true, item: { _id: 5 } })));
+                stream.close();
+              }, 50 * 1000);
+            },
+          })
+        )
+    );
+    const collection = getCollection(5);
+
+    await vi.advanceTimersByTimeAsync(51 * 1000);
+
+    expect(await collection).toMatchObject({ _id: 5 });
   });
 });
