@@ -85,10 +85,6 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         return { success: true };
 
       // ==================== Settings ====================
-      case "getSettings":
-        const settings = await getSettings();
-        return { success: true, data: settings };
-
       case "updateSettings":
         const { updateSettings, getFolderMappings: getMappingsForGuard } = await import("./storage");
         let settingsUpdates = request.data as Record<string, unknown>;

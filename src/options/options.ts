@@ -1,13 +1,14 @@
 // Options Page Script
 
 import browser, { Bookmarks } from "webextension-polyfill";
-import { FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS } from "../types/storage";
+import { FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS, STORAGE_KEYS } from "../types/storage";
+import { readSettings } from "../background/storage";
 import type { InitialSyncResult } from "../background/syncManager";
 import { Collection } from "../types/raindrop";
 import { generateId } from "../utils/hash";
 import { isFolderNode } from "../utils/bookmarkNode";
 import { MessageResponse } from "../types/messages";
-import { storageChangeReloads } from "./liveRefresh";
+import { OptionsReloadPlan, storageChangeReloads } from "./liveRefresh";
 
 // Send message to background script
 async function sendMessage(action: string, data?: unknown): Promise<MessageResponse> {
@@ -26,6 +27,7 @@ const mappingsList = document.getElementById("mappings-list")!;
 const enableSyncToggle = document.getElementById("enable-sync") as HTMLInputElement;
 const syncIntervalSelect = document.getElementById("sync-interval") as HTMLSelectElement;
 const debugModeToggle = document.getElementById("debug-mode") as HTMLInputElement;
+const settingsUnknownMsg = document.getElementById("settings-unknown") as HTMLElement;
 const statTotal = document.getElementById("stat-total")!;
 const statLastSync = document.getElementById("stat-last-sync")!;
 const syncNowBtn = document.getElementById("sync-now-btn") as HTMLButtonElement;
@@ -36,7 +38,8 @@ const versionEl = document.getElementById("version")!;
 
 // State
 let isConnected = false;
-let syncEnabled = DEFAULT_SYNC_SETTINGS.enabled;
+let savedSettings: SyncSettings | undefined;
+let settingsVersion = 0;
 let firefoxFolders: Bookmarks.BookmarkTreeNode[] = [];
 let raindropCollections: Collection[] = [];
 let currentMappings: FolderMapping[] = [];
@@ -88,24 +91,21 @@ function scheduleFolderReload(): void {
 // loadMappings()/loadStats() message round-trips to the background SW. Coalesce
 // the pending sections and reload once per burst.
 let storageReloadTimer: ReturnType<typeof setTimeout> | undefined;
-const pendingReload = { mappings: false, settings: false, stats: false, errors: false };
+const pendingReload: OptionsReloadPlan = { mappings: false, stats: false, errors: false };
 
-function scheduleStorageReload(plan: { mappings: boolean; settings: boolean; stats: boolean; errors: boolean }): void {
+function scheduleStorageReload(plan: OptionsReloadPlan): void {
   pendingReload.mappings ||= plan.mappings;
-  pendingReload.settings ||= plan.settings;
   pendingReload.stats ||= plan.stats;
   pendingReload.errors ||= plan.errors;
-  if (!pendingReload.mappings && !pendingReload.settings && !pendingReload.stats && !pendingReload.errors) {
+  if (!pendingReload.mappings && !pendingReload.stats && !pendingReload.errors) {
     return;
   }
   if (storageReloadTimer) clearTimeout(storageReloadTimer);
   storageReloadTimer = setTimeout(() => {
     if (pendingReload.mappings) void loadMappings();
-    if (pendingReload.settings) void loadSettings();
     if (pendingReload.stats) void loadStats();
     if (pendingReload.errors) void loadSyncErrors();
     pendingReload.mappings = false;
-    pendingReload.settings = false;
     pendingReload.stats = false;
     pendingReload.errors = false;
   }, 300);
@@ -114,6 +114,11 @@ function scheduleStorageReload(plan: { mappings: boolean; settings: boolean; sta
 function setupLiveRefresh(): void {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
+    const settingsChange = changes[STORAGE_KEYS.SYNC_SETTINGS];
+    if (settingsChange) {
+      settingsVersion++;
+      showSavedSettings((settingsChange.newValue as SyncSettings | undefined) ?? DEFAULT_SYNC_SETTINGS);
+    }
     scheduleStorageReload(storageChangeReloads(changes as Record<string, unknown>));
   });
 
@@ -179,13 +184,13 @@ function refreshControlGating(): void {
   fullResyncBtn.disabled = !canSync;
 
   // Recompute from saved settings when mappings arrive after loadSettings.
-  enableSyncToggle.checked = canSync && syncEnabled;
+  renderEnableSync();
 }
 
-// Non-blocking inline feedback near the action buttons. This is the ONLY way
-// the options page tells the user anything — we never use alert()/confirm(),
-// which throw a blocking "The extension … says" modal (see armConfirm for the
-// destructive-action replacement).
+// Short-lived, non-blocking inline feedback near the action buttons. The
+// options page never uses alert()/confirm(), which throw a blocking "The
+// extension … says" modal (see armConfirm for the destructive-action
+// replacement).
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function showToast(message: string, isError = false): void {
   syncStatusMsg.textContent = message;
@@ -277,32 +282,40 @@ function showDisconnectedState(): void {
   saveTokenBtn.textContent = "Save & Connect";
   disconnectBtn.classList.add("hidden");
 
-  // Disconnect is a blank slate: the background wiped all mappings,
-  // links and settings. Reflect that immediately — drop the in-memory mappings
-  // and reset the sync toggle so the UI never shows phantom mappings or a
-  // stuck "enabled" against no connection.
+  // Disconnect is a blank slate: the background wiped all mappings and
+  // links. Reflect that immediately — drop the in-memory mappings so the UI
+  // never shows phantom mappings or a stuck "enabled" against no connection.
   currentMappings = [];
-  syncEnabled = DEFAULT_SYNC_SETTINGS.enabled;
-  syncIntervalSelect.value = DEFAULT_SYNC_SETTINGS.syncInterval.toString();
   renderMappings();
+}
+
+function showSavedSettings(settings: SyncSettings): void {
+  savedSettings = settings;
+  renderSettings();
+}
+
+function renderSettings(): void {
+  const settings = savedSettings ?? DEFAULT_SYNC_SETTINGS;
+  syncIntervalSelect.value = String(settings.syncInterval);
+  debugModeToggle.checked = settings.debugMode;
+  settingsUnknownMsg.textContent = savedSettings ? "" : "Could not read the saved settings. The page shows the defaults.";
+  renderEnableSync();
+}
+
+function renderEnableSync(): void {
+  const settings = savedSettings ?? DEFAULT_SYNC_SETTINGS;
+  enableSyncToggle.checked = isConnected && currentMappings.length > 0 && settings.enabled;
 }
 
 // Load settings
 async function loadSettings(): Promise<void> {
+  const versionBefore = settingsVersion;
   try {
-    const response = await sendMessage("getSettings");
-
-    if (response.success && response.data) {
-      const settings = response.data as SyncSettings;
-      syncEnabled = settings.enabled;
-      syncIntervalSelect.value = settings.syncInterval.toString();
-      debugModeToggle.checked = settings.debugMode;
-      // Re-gate: a settings-only live reload must not leave the toggle "on"
-      // (or enabled) when there are no mappings to sync.
-      refreshControlGating();
-    }
+    const settings = await readSettings();
+    if (versionBefore === settingsVersion) showSavedSettings(settings);
   } catch (error) {
     console.error("Failed to load settings:", error);
+    renderSettings();
   }
 }
 
@@ -618,8 +631,7 @@ async function updateSettingsAction(updates: Partial<SyncSettings>): Promise<voi
     }
   } catch (error) {
     console.error("Failed to update settings:", error);
-    // Restore the last known toggle state even if the settings reload fails.
-    refreshControlGating();
+    renderSettings();
     showToast("Failed to save settings", true);
   } finally {
     await loadSettings();
@@ -728,7 +740,7 @@ function setupEventListeners(): void {
       showToast("Failed to trigger sync", true);
     } finally {
       syncNowBtn.textContent = "Sync Now";
-      syncNowBtn.disabled = !isConnected;
+      syncNowBtn.disabled = !isConnected || currentMappings.length === 0;
       await loadStats();
     }
   });
