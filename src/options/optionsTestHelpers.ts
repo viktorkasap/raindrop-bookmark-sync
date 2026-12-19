@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import type { MessageRequest, MessageResponse } from "../types/messages";
-import { DEFAULT_SYNC_SETTINGS, DEFAULT_SYNC_STATS } from "../types/storage";
-import type { FolderMapping } from "../types/storage";
+import { DEFAULT_SYNC_SETTINGS, DEFAULT_SYNC_STATS, STORAGE_KEYS } from "../types/storage";
+import type { FolderMapping, SyncSettings } from "../types/storage";
 
 const browser = vi.hoisted(() => ({
   runtime: {
     sendMessage: vi.fn<(message: MessageRequest) => Promise<MessageResponse>>(),
     getManifest: vi.fn(),
   },
-  storage: { onChanged: { addListener: vi.fn() } },
+  storage: {
+    local: { get: vi.fn<(key: string) => Promise<Record<string, unknown>>>() },
+    onChanged: { addListener: vi.fn() },
+  },
   bookmarks: {
     onCreated: { addListener: vi.fn() },
     onRemoved: { addListener: vi.fn() },
@@ -55,14 +58,21 @@ export function setupOptionsTest() {
   let initialize: (() => Promise<void>) | undefined;
   const el = (id: string) => elements.get(id)!;
 
+  function storageChanged(changes: Record<string, { oldValue?: unknown; newValue?: unknown }>): void {
+    for (const [listener] of browser.storage.onChanged.addListener.mock.calls) listener(changes, "local");
+  }
+
+  function storeSettings(settings: SyncSettings | undefined): void {
+    state.settings = settings ?? { ...DEFAULT_SYNC_SETTINGS };
+    storageChanged({ [STORAGE_KEYS.SYNC_SETTINGS]: settings ? { newValue: { ...settings } } : {} });
+  }
+
   function respond({ action, data }: MessageRequest): MessageResponse {
     switch (action) {
       case "isAuthenticated":
         return { success: true, data: true };
       case "getUser":
         return { success: true, data: { fullName: "Test User" } };
-      case "getSettings":
-        return { success: true, data: { ...state.settings } };
       case "getFolderMappings":
         return { success: true, data: [...state.mappings] };
       case "getSyncStats":
@@ -72,11 +82,11 @@ export function setupOptionsTest() {
       case "getCollections":
         return { success: true, data: [] };
       case "updateSettings":
-        Object.assign(state.settings, data);
+        storeSettings({ ...state.settings, ...(data as Partial<SyncSettings>) });
         return { success: true, data: { ...state.settings } };
       case "logout":
-        state.settings = { ...DEFAULT_SYNC_SETTINGS };
         state.mappings = [];
+        storeSettings(undefined);
         return { success: true };
       default:
         throw new Error(`Unexpected message: ${action}`);
@@ -105,6 +115,7 @@ export function setupOptionsTest() {
     initialize = undefined;
     browser.runtime.getManifest.mockReturnValue({ version: "test" });
     browser.runtime.sendMessage.mockImplementation(async (message) => respond(message));
+    browser.storage.local.get.mockImplementation(async (key) => ({ [key]: { ...state.settings } }));
     vi.stubGlobal("document", {
       getElementById: (id: string) => {
         if (!elements.has(id)) elements.set(id, element());
@@ -124,5 +135,5 @@ export function setupOptionsTest() {
     vi.restoreAllMocks();
   });
 
-  return { browser, el, loadOptions, openOptions, respond, state };
+  return { browser, el, loadOptions, openOptions, respond, state, storageChanged, storeSettings };
 }

@@ -64,6 +64,14 @@ body {
   margin-bottom: 16px;
 }
 
+.settings-unknown {
+  color: #ef4444;
+}
+
+.settings-unknown:not(:empty) {
+  margin-bottom: 16px;
+}
+
 /* Card */
 .card {
   background: white;

@@ -114,10 +114,14 @@ export async function saveSettings(settings: SyncSettings): Promise<void> {
   }
 }
 
+export async function readSettings(): Promise<SyncSettings> {
+  const result = await browser.storage.local.get(STORAGE_KEYS.SYNC_SETTINGS);
+  return (result[STORAGE_KEYS.SYNC_SETTINGS] as SyncSettings) || DEFAULT_SYNC_SETTINGS;
+}
+
 export async function getSettings(): Promise<SyncSettings> {
   try {
-    const result = await browser.storage.local.get(STORAGE_KEYS.SYNC_SETTINGS);
-    return (result[STORAGE_KEYS.SYNC_SETTINGS] as SyncSettings) || DEFAULT_SYNC_SETTINGS;
+    return await readSettings();
   } catch (error) {
     logger.error("Failed to get settings", error);
     return { ...DEFAULT_SYNC_SETTINGS };
