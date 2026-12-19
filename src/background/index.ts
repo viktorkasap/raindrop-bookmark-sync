@@ -2,7 +2,7 @@
 
 import browser from "webextension-polyfill";
 import { logger } from "../utils/logger";
-import { getSettings, isAuthenticated, getApiToken, saveApiToken, clearApiToken, resetLocalState } from "./storage";
+import { getSettings, isAuthenticated, getApiToken, saveApiToken, resetLocalState } from "./storage";
 import { registerBookmarkListeners, unregisterBookmarkListeners } from "./bookmarkListeners";
 import {
   setupPeriodicSync,
@@ -44,8 +44,10 @@ async function initialize(): Promise<void> {
 
 // ==================== Message Handlers ====================
 
+const ACTIONS_WITH_TOKEN = ["verifyApiToken", "saveApiToken"];
+
 async function handleMessage(request: MessageRequest): Promise<MessageResponse> {
-  logger.debug("Received message", request);
+  logger.debug("Received message", ACTIONS_WITH_TOKEN.includes(request.action) ? { ...request, data: "[hidden]" } : request);
 
   try {
     switch (request.action) {
@@ -75,13 +77,18 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         const token = await getApiToken();
         return { success: true, data: { hasToken: !!token } };
 
+      case "verifyApiToken":
+        try {
+          return { success: true, data: await getCurrentUser(request.data as string) };
+        } catch (error) {
+          const { name, status } = error as { name?: string; status?: number };
+          // Not the error itself: it carries the request, and the token with it.
+          logger.warn("The new token was not verified", { name, status });
+          return { success: false, error: "The new token was not verified", invalidToken: status === 401 };
+        }
+
       case "saveApiToken":
         await saveApiToken(request.data as string);
-        return { success: true };
-
-      case "clearApiToken":
-        await clearApiToken();
-        clearCachedUser();
         return { success: true };
 
       // ==================== Settings ====================

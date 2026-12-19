@@ -78,13 +78,13 @@ const api = ky.create({
       // and retried 3× while logged out.
     ],
     afterResponse: [
-      async (_request, _options, response) => {
+      async (_request, options, response) => {
         // Clear the token on 401 as a side-effect; do NOT throw here.
         // Throwing a plain Error from afterResponse causes ky to retry the
         // request (generic errors bypass the statusCodes check). Instead we
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
-        if (response.status === 401) {
+        if (response.status === 401 && !options.context.tokenIsNotSaved) {
           logger.warn("Token is invalid, clearing...");
           await clearApiToken();
         }
@@ -112,11 +112,16 @@ const api = ky.create({
   },
 });
 
-async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint: string, data?: unknown): Promise<T> {
+async function apiRequest<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  endpoint: string,
+  data?: unknown,
+  unsavedToken?: string
+): Promise<T> {
   // Fetch the token BEFORE calling ky: getAccessToken throws "Not authenticated"
   // when no token is stored, and doing it here (outside ky's retry loop) makes
   // that a fail-fast error instead of a 3×-retried one.
-  const token = await getAccessToken();
+  const token = unsavedToken ?? (await getAccessToken());
 
   // ky forbids a leading slash on the input when prefixUrl is set.
   const path = endpoint.replace(/^\//, "");
@@ -125,6 +130,7 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
   const options: Options = {
     method,
     signal: abort.signal,
+    context: { tokenIsNotSaved: unsavedToken !== undefined },
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -333,8 +339,9 @@ export interface User {
   pro: boolean;
 }
 
-export async function getCurrentUser(): Promise<User> {
-  const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user");
+/** With `unsavedToken`, asks for the owner of that token and leaves the saved one alone, even on a 401. */
+export async function getCurrentUser(unsavedToken?: string): Promise<User> {
+  const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user", undefined, unsavedToken);
 
   if (!response.result || !response.user) {
     throw new Error("Failed to get current user");
