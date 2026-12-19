@@ -212,6 +212,7 @@ async function handleMessage(
                 deleted: r.deletedInBrowser,
                 errors: [],
               },
+              skipped: r.skipped,
               stats: updatedStats,
               status: updatedStatus,
             },

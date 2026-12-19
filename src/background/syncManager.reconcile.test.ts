@@ -591,7 +591,17 @@ describe('reconcileAllMappings — idempotency and lock', () => {
     const result = await reconcileAllMappings();
 
     expect(api.getAllCollections).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(true);
     expect(result.pushed + result.pulled + result.deletedInRaindrop + result.deletedInBrowser).toBe(0);
+  });
+
+  it('a pass that runs reports skipped as false', async () => {
+    api.getAllCollections.mockResolvedValue([]);
+    browserMock.bookmarks.getChildren.mockResolvedValue([]);
+
+    const result = await reconcileAllMappings();
+
+    expect(result.skipped).toBe(false);
   });
 });
 

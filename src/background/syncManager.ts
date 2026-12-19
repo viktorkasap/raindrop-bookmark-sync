@@ -342,6 +342,8 @@ export interface ReconcileResult {
   deletedInRaindrop: number;
   deletedInBrowser: number;
   errors: string[];
+  /** True when the pass did not run because another reconcile holds the lock. */
+  skipped: boolean;
 }
 
 // NOTE: no `settings.enabled` guard here — the toggle gates only the
@@ -358,10 +360,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     deletedInRaindrop: 0,
     deletedInBrowser: 0,
     errors: [],
+    skipped: false,
   };
 
   if (!(await acquireReconcileLock())) {
     logger.debug('Reconcile already in progress (lock held), skipping');
+    result.skipped = true;
     return result;
   }
 
