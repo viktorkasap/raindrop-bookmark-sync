@@ -8,6 +8,7 @@ import { generateId } from '../utils/hash';
 import { isFolderNode } from '../utils/bookmarkNode';
 import { MessageResponse } from '../types/messages';
 import { storageChangeReloads } from './liveRefresh';
+import { summarizeSync, fullResyncToast } from './syncSummary';
 
 // Send message to background script
 async function sendMessage(
@@ -243,38 +244,6 @@ function armConfirm(
     delete btn.dataset.armLabel;
   }, 3000);
   armTimers.set(btn, timer);
-}
-
-// Honest "Sync Now" summary from the triggerSync result — real counts, not a
-// blanket "completed successfully" that lies when nothing happened (task 007).
-function summarizeSync(data: unknown): string {
-  const d = (data ?? {}) as {
-    push?: { created?: number; updated?: number; deleted?: number; errors?: string[] };
-    pull?: { created?: number; updated?: number; deleted?: number; errors?: string[] };
-  };
-  const push = d.push ?? {};
-  const pull = d.pull ?? {};
-  const pulled = pull.created ?? 0;
-  const pushed = push.created ?? 0;
-  const updated = (push.updated ?? 0) + (pull.updated ?? 0);
-  // push.deleted = browser deletions propagated to Raindrop;
-  // pull.deleted = raindrop deletions propagated to the browser.
-  const removed = (push.deleted ?? 0) + (pull.deleted ?? 0);
-  const errors = [...(push.errors ?? []), ...(pull.errors ?? [])];
-
-  const parts: string[] = [];
-  if (pulled) parts.push(`↓ ${pulled} pulled`);
-  if (pushed) parts.push(`↑ ${pushed} pushed`);
-  if (updated) parts.push(`${updated} updated`);
-  if (removed) parts.push(`${removed} removed`);
-
-  const summary = parts.length
-    ? `Sync complete — ${parts.join(', ')}.`
-    : 'Already up to date — nothing to sync.';
-
-  return errors.length
-    ? `${summary}\n\n${errors.length} error(s):\n${errors.slice(0, 10).join('\n')}`
-    : summary;
 }
 
 function showDisconnectedState(): void {
@@ -756,7 +725,9 @@ function setupEventListeners(): void {
       try {
         const response = await sendMessage('performFullResync');
         if (response.success) {
-          showToast('Full resync completed successfully.');
+          const result = response.data as { skipped?: boolean; errors?: string[] } | undefined;
+          const outcome = fullResyncToast(result);
+          showToast(outcome.message, outcome.isError);
         } else {
           showToast('Full resync failed: ' + response.error, true);
         }

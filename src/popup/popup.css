@@ -240,6 +240,21 @@ body {
   gap: 8px;
 }
 
+/* Sync feedback */
+.sync-status-msg {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #333;
+}
+
+.sync-status-msg.is-error {
+  color: #b02a37;
+}
+
+.sync-status-msg:empty {
+  display: none;
+}
+
 /* Footer */
 .footer {
   display: flex;

@@ -296,10 +296,14 @@ export async function propagateRaindropCollectionDeletions(
 const RECONCILE_LOCK_KEY = 'reconcile_lock';
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
 
-async function acquireReconcileLock(): Promise<boolean> {
+async function isReconcileLockHeld(): Promise<boolean> {
   const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
   const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
-  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+  return !!lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT;
+}
+
+async function acquireReconcileLock(): Promise<boolean> {
+  if (await isReconcileLockHeld()) return false;
   await browser.storage.local.set({
     [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
   });
@@ -342,13 +346,15 @@ export interface ReconcileResult {
   deletedInRaindrop: number;
   deletedInBrowser: number;
   errors: string[];
+  /** True when the pass did not run because another reconcile holds the lock. */
+  skipped: boolean;
 }
 
 // NOTE: no `settings.enabled` guard here — the toggle gates only the
 // AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
 // Manual "Sync Now" / "Full Resync" call this directly and must run
 // regardless (task 007).
-export async function reconcileAllMappings(): Promise<ReconcileResult> {
+export async function reconcileAllMappings(lockAlreadyHeld = false): Promise<ReconcileResult> {
   const result: ReconcileResult = {
     pushed: 0,
     pulled: 0,
@@ -358,10 +364,12 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     deletedInRaindrop: 0,
     deletedInBrowser: 0,
     errors: [],
+    skipped: false,
   };
 
-  if (!(await acquireReconcileLock())) {
+  if (!lockAlreadyHeld && !(await acquireReconcileLock())) {
     logger.debug('Reconcile already in progress (lock held), skipping');
+    result.skipped = true;
     return result;
   }
 
@@ -730,7 +738,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     throw error;
   } finally {
     setSyncing(false);
-    await releaseReconcileLock();
+    if (!lockAlreadyHeld) {
+      await releaseReconcileLock();
+    }
   }
 }
 
@@ -976,6 +986,7 @@ export async function syncFolderWithChildren(
 
 export async function performFullResync(): Promise<{
   success: boolean;
+  skipped: boolean;
   results: InitialSyncResult[];
   errors: string[];
 }> {
@@ -985,37 +996,54 @@ export async function performFullResync(): Promise<{
   const mappings = await getFolderMappings();
 
   if (mappings.length === 0) {
-    return { success: true, results: [], errors: ['No mappings configured'] };
+    return { success: true, skipped: false, results: [], errors: ['No mappings configured'] };
   }
 
-  // Clear existing links
-  await saveBookmarkLinks([]);
+  // Own the reconcile lock before clearing the baseline. Holding it across
+  // the clear and the pass prevents another reconcile from writing links
+  // that a later rollback could overwrite.
+  if (!(await acquireReconcileLock())) {
+    return { success: false, skipped: true, results: [], errors: [] };
+  }
 
-  // One global pass (task 014): with the link table cleared there is no
-  // baseline, so the engine unions every mapping (never deletes) and rebuilds
-  // all links. Looping performInitialSync per mapping would run the same
-  // global reconcile N times, attributing everything to the first mapping.
   try {
-    const r = await reconcileAllMappings();
-    results.push({
-      matched: r.adopted,
-      createdInRaindrop: r.createdInRaindrop,
-      createdInFirefox: r.createdInBrowser,
-      foldersSynced: (await getFolderMappings()).length,
-      errors: r.errors,
-    });
-    errors.push(...r.errors);
-  } catch (error) {
-    errors.push(`Full resync failed: ${error}`);
+    await saveBookmarkLinks([]);
+
+    // One global pass (task 014): with the link table cleared there is no
+    // baseline, so the engine unions every mapping (never deletes) and rebuilds
+    // all links. Looping performInitialSync per mapping would run the same
+    // global reconcile N times, attributing everything to the first mapping.
+    try {
+      const r = await reconcileAllMappings(true);
+      if (r.skipped) {
+        errors.push('Full resync did not run: reconcile lock was lost');
+      } else {
+        results.push({
+          matched: r.adopted,
+          createdInRaindrop: r.createdInRaindrop,
+          createdInFirefox: r.createdInBrowser,
+          foldersSynced: (await getFolderMappings()).length,
+          errors: r.errors,
+        });
+        errors.push(...r.errors);
+      }
+    } catch (error) {
+      errors.push(`Full resync failed: ${error}`);
+    }
+
+    if (errors.length === 0) {
+      await updateSettings({ lastFullSync: Date.now() });
+    }
+
+    return {
+      success: errors.length === 0,
+      skipped: false,
+      results,
+      errors,
+    };
+  } finally {
+    await releaseReconcileLock();
   }
-
-  await updateSettings({ lastFullSync: Date.now() });
-
-  return {
-    success: errors.length === 0,
-    results,
-    errors,
-  };
 }
 
 // ==================== Periodic Sync Setup ====================
