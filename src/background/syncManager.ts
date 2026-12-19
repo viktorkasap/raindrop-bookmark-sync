@@ -354,7 +354,7 @@ export interface ReconcileResult {
 // AUTOMATIC triggers (periodic alarm in handleSyncAlarm, event-driven path).
 // Manual "Sync Now" / "Full Resync" call this directly and must run
 // regardless (task 007).
-export async function reconcileAllMappings(): Promise<ReconcileResult> {
+export async function reconcileAllMappings(lockAlreadyHeld = false): Promise<ReconcileResult> {
   const result: ReconcileResult = {
     pushed: 0,
     pulled: 0,
@@ -367,7 +367,7 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     skipped: false,
   };
 
-  if (!(await acquireReconcileLock())) {
+  if (!lockAlreadyHeld && !(await acquireReconcileLock())) {
     logger.debug('Reconcile already in progress (lock held), skipping');
     result.skipped = true;
     return result;
@@ -738,7 +738,9 @@ export async function reconcileAllMappings(): Promise<ReconcileResult> {
     throw error;
   } finally {
     setSyncing(false);
-    await releaseReconcileLock();
+    if (!lockAlreadyHeld) {
+      await releaseReconcileLock();
+    }
   }
 }
 
@@ -997,49 +999,51 @@ export async function performFullResync(): Promise<{
     return { success: true, skipped: false, results: [], errors: ['No mappings configured'] };
   }
 
-  // Do not clear the baseline when another reconcile already holds the lock.
-  if (await isReconcileLockHeld()) {
+  // Own the reconcile lock before clearing the baseline. Holding it across
+  // the clear and the pass prevents another reconcile from writing links
+  // that a later rollback could overwrite.
+  if (!(await acquireReconcileLock())) {
     return { success: false, skipped: true, results: [], errors: [] };
   }
 
-  // Keep the old links until the pass starts; a lock race can still skip it.
-  const previousLinks = await getBookmarkLinks();
-  await saveBookmarkLinks([]);
-  let skipped = false;
-
-  // One global pass (task 014): with the link table cleared there is no
-  // baseline, so the engine unions every mapping (never deletes) and rebuilds
-  // all links. Looping performInitialSync per mapping would run the same
-  // global reconcile N times, attributing everything to the first mapping.
   try {
-    const r = await reconcileAllMappings();
-    if (r.skipped) {
-      skipped = true;
-      await saveBookmarkLinks(previousLinks);
-    } else {
-      results.push({
-        matched: r.adopted,
-        createdInRaindrop: r.createdInRaindrop,
-        createdInFirefox: r.createdInBrowser,
-        foldersSynced: (await getFolderMappings()).length,
-        errors: r.errors,
-      });
-      errors.push(...r.errors);
+    await saveBookmarkLinks([]);
+
+    // One global pass (task 014): with the link table cleared there is no
+    // baseline, so the engine unions every mapping (never deletes) and rebuilds
+    // all links. Looping performInitialSync per mapping would run the same
+    // global reconcile N times, attributing everything to the first mapping.
+    try {
+      const r = await reconcileAllMappings(true);
+      if (r.skipped) {
+        errors.push('Full resync did not run: reconcile lock was lost');
+      } else {
+        results.push({
+          matched: r.adopted,
+          createdInRaindrop: r.createdInRaindrop,
+          createdInFirefox: r.createdInBrowser,
+          foldersSynced: (await getFolderMappings()).length,
+          errors: r.errors,
+        });
+        errors.push(...r.errors);
+      }
+    } catch (error) {
+      errors.push(`Full resync failed: ${error}`);
     }
-  } catch (error) {
-    errors.push(`Full resync failed: ${error}`);
-  }
 
-  if (!skipped) {
-    await updateSettings({ lastFullSync: Date.now() });
-  }
+    if (errors.length === 0) {
+      await updateSettings({ lastFullSync: Date.now() });
+    }
 
-  return {
-    success: errors.length === 0 && !skipped,
-    skipped,
-    results,
-    errors,
-  };
+    return {
+      success: errors.length === 0,
+      skipped: false,
+      results,
+      errors,
+    };
+  } finally {
+    await releaseReconcileLock();
+  }
 }
 
 // ==================== Periodic Sync Setup ====================

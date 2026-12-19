@@ -39,3 +39,17 @@ export function summarizeFullResync(skipped: boolean | undefined): string {
     ? 'Full resync did not run — another sync pass is still in progress. Try again in a few minutes.'
     : 'Full resync completed successfully.';
 }
+
+export function fullResyncToast(result: { skipped?: boolean; errors?: string[] } | undefined): {
+  message: string;
+  isError: boolean;
+} {
+  const errors = result?.errors ?? [];
+  if (errors.length > 0) {
+    return {
+      message: `Full resync failed: ${errors.slice(0, 10).join('; ')}`,
+      isError: true,
+    };
+  }
+  return { message: summarizeFullResync(result?.skipped), isError: false };
+}

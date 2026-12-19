@@ -153,6 +153,28 @@ describe('performFullResync — lock handling', () => {
     expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual([link]);
     expect(api.getAllCollections).not.toHaveBeenCalled();
   });
+
+  it('acquires the reconcile lock before clearing links and releases it after the pass', async () => {
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([
+      raindrop({ _id: 7, link: 'https://example.com/', title: 'Example' }),
+    ]);
+    browserMock.bookmarks.getChildren.mockResolvedValue([browserBookmark]);
+
+    const result = await performFullResync();
+
+    expect(result.skipped).toBe(false);
+    expect(result.success).toBe(true);
+    const writes = browserMock.storage.local.set.mock.calls.map((call) => call[0]);
+    const lockWrite = writes.findIndex((write) => 'reconcile_lock' in write);
+    const clearWrite = writes.findIndex((write) =>
+      Object.prototype.hasOwnProperty.call(write, STORAGE_KEYS.BOOKMARK_LINKS)
+    );
+    expect(lockWrite).toBeGreaterThanOrEqual(0);
+    expect(clearWrite).toBeGreaterThan(lockWrite);
+    expect(store.reconcile_lock).toBeUndefined();
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+  });
 });
 
 // ---- Steps 2-4: linked-bookmark direction ----
