@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { summarizeSync } from './syncSummary';
+import { summarizeSync, summarizeFullResync } from './syncSummary';
 
 describe('summarizeSync', () => {
   it('reports a skipped pass instead of claiming success', () => {
@@ -32,5 +32,17 @@ describe('summarizeSync', () => {
     expect(summarizeSync({ skipped: false, push: { errors: ['boom'] }, pull: {} })).toContain(
       '1 error(s):\nboom'
     );
+  });
+});
+
+describe('summarizeFullResync', () => {
+  it('reports a skipped full resync instead of success', () => {
+    expect(summarizeFullResync(true)).toBe(
+      'Full resync did not run — another sync pass is still in progress. Try again in a few minutes.'
+    );
+  });
+
+  it('reports success when the full resync ran', () => {
+    expect(summarizeFullResync(false)).toBe('Full resync completed successfully.');
   });
 });

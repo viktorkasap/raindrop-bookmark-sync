@@ -33,3 +33,9 @@ export function summarizeSync(data: unknown): string {
     ? `${summary}\n\n${errors.length} error(s):\n${errors.slice(0, 10).join('\n')}`
     : summary;
 }
+
+export function summarizeFullResync(skipped: boolean | undefined): string {
+  return skipped
+    ? 'Full resync did not run — another sync pass is still in progress. Try again in a few minutes.'
+    : 'Full resync completed successfully.';
+}

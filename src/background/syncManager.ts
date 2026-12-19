@@ -296,10 +296,14 @@ export async function propagateRaindropCollectionDeletions(
 const RECONCILE_LOCK_KEY = 'reconcile_lock';
 const RECONCILE_LOCK_TIMEOUT = 5 * 60 * 1000;
 
-async function acquireReconcileLock(): Promise<boolean> {
+async function isReconcileLockHeld(): Promise<boolean> {
   const result = await browser.storage.local.get(RECONCILE_LOCK_KEY);
   const lock = result[RECONCILE_LOCK_KEY] as { timestamp: number } | undefined;
-  if (lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT) return false;
+  return !!lock && Date.now() - lock.timestamp < RECONCILE_LOCK_TIMEOUT;
+}
+
+async function acquireReconcileLock(): Promise<boolean> {
+  if (await isReconcileLockHeld()) return false;
   await browser.storage.local.set({
     [RECONCILE_LOCK_KEY]: { timestamp: Date.now() },
   });
@@ -980,6 +984,7 @@ export async function syncFolderWithChildren(
 
 export async function performFullResync(): Promise<{
   success: boolean;
+  skipped: boolean;
   results: InitialSyncResult[];
   errors: string[];
 }> {
@@ -989,11 +994,18 @@ export async function performFullResync(): Promise<{
   const mappings = await getFolderMappings();
 
   if (mappings.length === 0) {
-    return { success: true, results: [], errors: ['No mappings configured'] };
+    return { success: true, skipped: false, results: [], errors: ['No mappings configured'] };
   }
 
-  // Clear existing links
+  // Do not clear the baseline when another reconcile already holds the lock.
+  if (await isReconcileLockHeld()) {
+    return { success: false, skipped: true, results: [], errors: [] };
+  }
+
+  // Keep the old links until the pass starts; a lock race can still skip it.
+  const previousLinks = await getBookmarkLinks();
   await saveBookmarkLinks([]);
+  let skipped = false;
 
   // One global pass (task 014): with the link table cleared there is no
   // baseline, so the engine unions every mapping (never deletes) and rebuilds
@@ -1001,22 +1013,30 @@ export async function performFullResync(): Promise<{
   // global reconcile N times, attributing everything to the first mapping.
   try {
     const r = await reconcileAllMappings();
-    results.push({
-      matched: r.adopted,
-      createdInRaindrop: r.createdInRaindrop,
-      createdInFirefox: r.createdInBrowser,
-      foldersSynced: (await getFolderMappings()).length,
-      errors: r.errors,
-    });
-    errors.push(...r.errors);
+    if (r.skipped) {
+      skipped = true;
+      await saveBookmarkLinks(previousLinks);
+    } else {
+      results.push({
+        matched: r.adopted,
+        createdInRaindrop: r.createdInRaindrop,
+        createdInFirefox: r.createdInBrowser,
+        foldersSynced: (await getFolderMappings()).length,
+        errors: r.errors,
+      });
+      errors.push(...r.errors);
+    }
   } catch (error) {
     errors.push(`Full resync failed: ${error}`);
   }
 
-  await updateSettings({ lastFullSync: Date.now() });
+  if (!skipped) {
+    await updateSettings({ lastFullSync: Date.now() });
+  }
 
   return {
-    success: errors.length === 0,
+    success: errors.length === 0 && !skipped,
+    skipped,
     results,
     errors,
   };

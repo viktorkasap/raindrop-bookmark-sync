@@ -1,6 +1,7 @@
 // Popup Script
 import browser from 'webextension-polyfill';
 import { SyncStatus, MessageResponse } from '../types/messages';
+import { summarizeSync } from '../options/syncSummary';
 
 // Send message to background script
 async function sendMessage(
@@ -23,7 +24,19 @@ const lastSyncEl = document.getElementById('last-sync')!;
 const syncToggle = document.getElementById('sync-toggle') as HTMLInputElement;
 const syncNowBtn = document.getElementById('sync-now-btn') as HTMLButtonElement;
 const optionsLink = document.getElementById('options-link')!;
+const syncStatusMsg = document.getElementById('sync-status-msg')!;
 const versionEl = document.getElementById('version')!;
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showToast(message: string, isError = false): void {
+  syncStatusMsg.textContent = message;
+  syncStatusMsg.classList.toggle('is-error', isError);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    syncStatusMsg.textContent = '';
+    syncStatusMsg.classList.remove('is-error');
+  }, isError ? 12000 : 6000);
+}
 
 // State
 let isSyncing = false;
@@ -199,8 +212,10 @@ function setupEventListeners(): void {
 
       const response = await sendMessage('triggerSync');
 
-      if (!response.success) {
-        // Sync failed — status will be visible in UI
+      if (response.success) {
+        showToast(summarizeSync(response.data));
+      } else {
+        showToast('Sync failed: ' + (response.error || 'Unknown error'), true);
       }
     } finally {
       isSyncing = false;

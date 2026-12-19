@@ -65,7 +65,7 @@ const { store, browserMock, api } = vi.hoisted(() => {
 vi.mock('webextension-polyfill', () => ({ default: browserMock }));
 vi.mock('./raindropApi', () => api);
 
-import { reconcileAllMappings } from './syncManager';
+import { reconcileAllMappings, performFullResync } from './syncManager';
 
 // ---- Fixtures ----
 
@@ -138,6 +138,21 @@ beforeEach(() => {
 
   for (const key of Object.keys(store)) delete store[key];
   seedStorage();
+});
+
+describe('performFullResync — lock handling', () => {
+  it('reports skipped and keeps existing links when the reconcile lock is held', async () => {
+    store.reconcile_lock = { timestamp: Date.now() };
+    store[STORAGE_KEYS.BOOKMARK_LINKS] = [link];
+
+    const result = await performFullResync();
+
+    expect(result.skipped).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([]);
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual([link]);
+    expect(api.getAllCollections).not.toHaveBeenCalled();
+  });
 });
 
 // ---- Steps 2-4: linked-bookmark direction ----

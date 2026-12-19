@@ -8,7 +8,7 @@ import { generateId } from '../utils/hash';
 import { isFolderNode } from '../utils/bookmarkNode';
 import { MessageResponse } from '../types/messages';
 import { storageChangeReloads } from './liveRefresh';
-import { summarizeSync } from './syncSummary';
+import { summarizeSync, summarizeFullResync } from './syncSummary';
 
 // Send message to background script
 async function sendMessage(
@@ -725,7 +725,8 @@ function setupEventListeners(): void {
       try {
         const response = await sendMessage('performFullResync');
         if (response.success) {
-          showToast('Full resync completed successfully.');
+          const result = response.data as { skipped?: boolean } | undefined;
+          showToast(summarizeFullResync(result?.skipped));
         } else {
           showToast('Full resync failed: ' + response.error, true);
         }
