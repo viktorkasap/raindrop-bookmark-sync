@@ -132,21 +132,59 @@ it.each([
   expect(connectionText()).toBe("Connected as New User");
 });
 
-it("does not save the new token when the user disconnects during the check", async () => {
-  let finishCheck!: (response: Response) => void;
-  answerToNewToken = () => new Promise((resolve) => (finishCheck = resolve));
+describe("Disconnect during the check", () => {
+  let answer!: (response: Response) => void;
+  let connecting: unknown;
+
+  beforeEach(async () => {
+    answerToNewToken = () => new Promise((resolve) => (answer = resolve));
+    await openOptions();
+    connecting = pressConnect(NEW_TOKEN);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("on this page leaves no token", async () => {
+    el("disconnect-btn").fire("click");
+    el("disconnect-btn").fire("click");
+    await vi.advanceTimersByTimeAsync(0);
+    answer(user("New User"));
+    await finish(connecting);
+
+    expect(storedToken()).toBeUndefined();
+    expect(connectionText()).toBe("Not connected");
+  });
+
+  it("from the popup leaves no token", async () => {
+    await browser.runtime.sendMessage({ action: "logout" });
+    answer(user("New User"));
+    await finish(connecting);
+
+    expect(storedToken()).toBeUndefined();
+  });
+
+  it("leaves no token when the check ends before the disconnect does", async () => {
+    let clearAlarms!: () => void;
+    browser.alarms.clearAll.mockReturnValue(new Promise<void>((resolve) => (clearAlarms = resolve)));
+    const disconnecting = browser.runtime.sendMessage({ action: "logout" });
+    browser.storage.local.clear.mockResolvedValue();
+    answer(user("New User"));
+    await finish(connecting);
+    clearAlarms();
+    await disconnecting;
+
+    expect(storedToken()).toBeUndefined();
+  });
+});
+
+it("says why when the checked token cannot be saved", async () => {
+  answerToNewToken = async () => user("New User");
   await openOptions();
-  const connecting = pressConnect(NEW_TOKEN);
-  await vi.advanceTimersByTimeAsync(0);
+  browser.storage.local.set.mockRejectedValue(new Error("Storage is full"));
 
-  el("disconnect-btn").fire("click");
-  el("disconnect-btn").fire("click");
-  await vi.advanceTimersByTimeAsync(0);
-  finishCheck(user("New User"));
-  await finish(connecting);
+  await connectWith(NEW_TOKEN);
 
-  expect(storedToken()).toBeUndefined();
-  expect(connectionText()).toBe("Not connected");
+  expect(el("sync-status-msg").textContent).toBe("Storage is full");
+  expect(connectionText()).toBe("Connected as Old User");
 });
 
 it("says that the token could not be verified when the background does not answer", async () => {
@@ -181,10 +219,25 @@ describe("with Debug Mode on", () => {
       expect(el("sync-status-msg").textContent).toBe(message);
       const history = (await browser.runtime.sendMessage({ action: "getLogHistory" })).data;
       const printed = [console.log, console.info, console.warn, console.error].map((method) => vi.mocked(method).mock.calls);
-      expect(mentions(history, "verifyApiToken")).toBe(true);
-      expect(mentions(printed, "verifyApiToken")).toBe(true);
+      expect(mentions(history, "saveApiToken")).toBe(true);
+      expect(mentions(printed, "saveApiToken")).toBe(true);
       expect(mentions(history, NEW_TOKEN)).toBe(false);
       expect(mentions(printed, NEW_TOKEN)).toBe(false);
     }
   );
+
+  it.each<[string, () => Promise<Response>]>([
+    ["is refused", async () => json({}, 403)],
+    ["gets no answer", noAnswer],
+  ])("keeps the saved token out of the logs when an ordinary request %s", async (_name, answer) => {
+    answerToNewToken = answer;
+    stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+
+    await finish(browser.runtime.sendMessage({ action: "getCollections" }));
+
+    const history = (await browser.runtime.sendMessage({ action: "getLogHistory" })).data;
+    expect(mentions(history, "Message handler error: getCollections")).toBe(true);
+    expect(mentions(history, NEW_TOKEN)).toBe(false);
+    expect(mentions(vi.mocked(console.error).mock.calls, NEW_TOKEN)).toBe(false);
+  });
 });

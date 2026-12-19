@@ -84,7 +84,7 @@ const api = ky.create({
         // request (generic errors bypass the statusCodes check). Instead we
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
-        if (response.status === 401 && !options.context.tokenIsNotSaved) {
+        if (response.status === 401 && !options.context.keepSavedToken) {
           logger.warn("Token is invalid, clearing...");
           await clearApiToken();
         }
@@ -130,7 +130,7 @@ async function apiRequest<T>(
   const options: Options = {
     method,
     signal: abort.signal,
-    context: { tokenIsNotSaved: unsavedToken !== undefined },
+    context: { keepSavedToken: unsavedToken !== undefined },
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -154,7 +154,14 @@ async function apiRequest<T>(
         }, RESPONSE_BODY_TIMEOUT);
       })
   );
-  const result = await Promise.race([request.json<T>(), bodyTimeout]).finally(() => clearTimeout(timer));
+  const result = await Promise.race([request.json<T>(), bodyTimeout])
+    .catch((error) => {
+      // Errors are logged whole, and these two fields hold the Authorization header.
+      delete error.request;
+      delete error.options;
+      throw error;
+    })
+    .finally(() => clearTimeout(timer));
   logger.debug(`API Response: ${method} ${endpoint}`, result);
   return result as T;
 }

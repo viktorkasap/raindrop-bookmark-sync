@@ -14,7 +14,7 @@ import {
   syncFolderWithChildren,
   clearCachedUser,
 } from "./syncManager";
-import { logout, getCurrentUser, getRootCollections, getChildCollections, getAllCollections } from "./raindropApi";
+import { logout, getCurrentUser, getRootCollections, getChildCollections, getAllCollections, type User } from "./raindropApi";
 import { MessageRequest, MessageResponse } from "../types/messages";
 
 // ==================== Initialization ====================
@@ -44,10 +44,25 @@ async function initialize(): Promise<void> {
 
 // ==================== Message Handlers ====================
 
-const ACTIONS_WITH_TOKEN = ["verifyApiToken", "saveApiToken"];
+let disconnectCount = 0;
+
+async function checkAndSaveToken(token: string): Promise<MessageResponse> {
+  const disconnectsBefore = disconnectCount;
+  let user: User;
+  try {
+    user = await getCurrentUser(token);
+  } catch (error) {
+    logger.warn("The new token was not verified", error);
+    return { success: false, tokenCheck: (error as { status?: number }).status === 401 ? "invalid" : "unverified" };
+  }
+  // Saving the token now would undo a Disconnect made during the check.
+  if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
+  await saveApiToken(token);
+  return { success: true, data: user };
+}
 
 async function handleMessage(request: MessageRequest): Promise<MessageResponse> {
-  logger.debug("Received message", ACTIONS_WITH_TOKEN.includes(request.action) ? { ...request, data: "[hidden]" } : request);
+  logger.debug("Received message", request.action === "saveApiToken" ? { ...request, data: "[hidden]" } : request);
 
   try {
     switch (request.action) {
@@ -57,6 +72,7 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         // nothing writes back into storage after the wipe, then blank-slate the
         // extension's local state. Browser folders + Raindrop
         // collections are the user's data and are left untouched.
+        disconnectCount++;
         await logout();
         clearCachedUser();
         unregisterBookmarkListeners();
@@ -77,19 +93,8 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         const token = await getApiToken();
         return { success: true, data: { hasToken: !!token } };
 
-      case "verifyApiToken":
-        try {
-          return { success: true, data: await getCurrentUser(request.data as string) };
-        } catch (error) {
-          const { name, status } = error as { name?: string; status?: number };
-          // Not the error itself: it carries the request, and the token with it.
-          logger.warn("The new token was not verified", { name, status });
-          return { success: false, error: "The new token was not verified", invalidToken: status === 401 };
-        }
-
       case "saveApiToken":
-        await saveApiToken(request.data as string);
-        return { success: true };
+        return await checkAndSaveToken(request.data as string);
 
       // ==================== Settings ====================
       case "updateSettings":

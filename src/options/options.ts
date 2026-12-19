@@ -651,26 +651,17 @@ function setupEventListeners(): void {
 
     saveTokenBtn.disabled = true;
     saveTokenBtn.textContent = "Verifying...";
-    const wasConnected = isConnected;
 
     try {
-      const userResponse = await sendMessage("verifyApiToken", token).catch((): MessageResponse => ({ success: false }));
-      // Disconnect was pressed during the check: saving the token now would undo it.
-      if (wasConnected && !isConnected) return;
-      if (!userResponse.success) {
-        throw new Error(
-          userResponse.invalidToken
-            ? "Invalid token. Please check your Test Token and try again."
-            : "Could not verify the token. Please try again."
-        );
-      }
+      const response = await sendMessage("saveApiToken", token).catch((): MessageResponse => ({
+        success: false,
+        tokenCheck: "unverified",
+      }));
+      if (response.tokenCheck === "invalid") throw new Error("Invalid token. Please check your Test Token and try again.");
+      if (response.tokenCheck === "unverified") throw new Error("Could not verify the token. Please try again.");
+      if (!response.success) throw new Error(response.error || "Failed to save token");
 
-      const saveResponse = await sendMessage("saveApiToken", token);
-      if (!saveResponse.success) {
-        throw new Error(saveResponse.error || "Failed to save token");
-      }
-
-      const user = userResponse.data as { fullName: string };
+      const user = response.data as { fullName: string };
       showConnectedState(user.fullName);
 
       // Load data now that we're connected
