@@ -400,6 +400,15 @@ describe("two pages check tokens at the same time", () => {
     expect(storedToken()).toEqual({ testToken: NEW_TOKEN });
   });
 
+  it("saves the first token when the last one could not be written", async () => {
+    browser.storage.local.set.mockRejectedValueOnce(new Error("Storage is full"));
+    await browser.runtime.sendMessage({ action: "saveApiToken", data: "example-last-token" });
+    answerFirst(user("New User"));
+
+    expect((await first).success).toBe(true);
+    expect(storedToken()).toEqual({ testToken: NEW_TOKEN });
+  });
+
   it("saves the first token when the last one is rejected", async () => {
     await browser.runtime.sendMessage({ action: "saveApiToken", data: "example-tok€n" });
     answerFirst(user("New User"));

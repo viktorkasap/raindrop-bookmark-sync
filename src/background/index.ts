@@ -2,7 +2,7 @@
 
 import browser from "webextension-polyfill";
 import { logger } from "../utils/logger";
-import { getSettings, isAuthenticated, getApiToken, saveApiToken, resetLocalState } from "./storage";
+import { getSettings, isAuthenticated, getApiToken, saveApiToken, resetLocalState, withStorageLock } from "./storage";
 import { registerBookmarkListeners, unregisterBookmarkListeners } from "./bookmarkListeners";
 import {
   setupPeriodicSync,
@@ -70,14 +70,16 @@ async function checkAndSaveToken(token: string): Promise<MessageResponse> {
     logger.warn("The new token was not verified", error);
     return { success: false, tokenCheck: (error as { status?: number }).status === 401 ? "invalid" : "unverified" };
   }
-  // Saving the token now would undo a Disconnect made during the check.
-  if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
-  // Two pages can check tokens at once: the one entered last wins, whichever check ends last.
-  if (check < lastSaved.check && token !== lastSaved.token) return { success: false, tokenCheck: "unverified" };
-  lastSaved = { check: Math.max(check, lastSaved.check), token };
-  await saveApiToken(token);
-  clearCachedUser();
-  return { success: true, data: user };
+  return withStorageLock(async () => {
+    // Saving the token now would undo a Disconnect made during the check.
+    if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
+    // Two pages can check tokens at once: the one entered last wins, whichever check ends last.
+    if (check < lastSaved.check && token !== lastSaved.token) return { success: false, tokenCheck: "unverified" };
+    await saveApiToken(token);
+    lastSaved = { check: Math.max(check, lastSaved.check), token };
+    clearCachedUser();
+    return { success: true, data: user };
+  });
 }
 
 async function handleMessage(request: MessageRequest): Promise<MessageResponse> {
