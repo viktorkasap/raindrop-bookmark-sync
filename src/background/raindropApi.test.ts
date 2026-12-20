@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("./storage", () => ({
   getApiToken: vi.fn(async () => "test-token"),
   clearApiToken: vi.fn(async () => {}),
+  withStorageLock: (task: () => Promise<unknown>) => task(),
 }));
 
 import { getAllCollections, getRootCollections, getCollection, updateCollection } from "./raindropApi";

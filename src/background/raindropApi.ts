@@ -12,7 +12,7 @@ import {
   RaindropApiResponse,
 } from "../types/raindrop";
 import ky, { type Options, HTTPError } from "ky";
-import { getApiToken, clearApiToken } from "./storage";
+import { getApiToken, clearApiToken, withStorageLock } from "./storage";
 import { logger } from "../utils/logger";
 
 const API_BASE_URL = "https://api.raindrop.io/rest/v1";
@@ -85,9 +85,12 @@ const api = ky.create({
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
         // The rejected token may be one that is not saved yet or has been replaced since: the saved one stays.
-        if (response.status === 401 && options.context.token === (await getApiToken())) {
-          logger.warn("Token is invalid, clearing...");
-          await clearApiToken();
+        if (response.status === 401) {
+          await withStorageLock(async () => {
+            if (options.context.token !== (await getApiToken())) return;
+            logger.warn("Token is invalid, clearing...");
+            await clearApiToken();
+          });
         }
       },
     ],

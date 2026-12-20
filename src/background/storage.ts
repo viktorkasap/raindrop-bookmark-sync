@@ -18,8 +18,9 @@ import { logger } from "../utils/logger";
 // ==================== Storage Lock ====================
 
 /**
- * Serializes the bookmark-link mutations below, resetLocalState, the sync lock
- * and the saving of a checked token; other storage.local writes do not take it.
+ * Serializes the bookmark-link mutations below, resetLocalState, the sync lock,
+ * the saving of a checked token and the removal of a rejected one; other
+ * storage.local writes do not take it.
  * Thin wrapper over async-mutex; runExclusive releases the lock on both resolve
  * and reject, so a failing task cannot wedge the lock.
  */

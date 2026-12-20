@@ -352,6 +352,21 @@ it("keeps the new token when Raindrop rejects the previous one after the switch"
   expect(storedToken()).toEqual({ testToken: OLD_TOKEN });
 });
 
+it("keeps the new token when it is saved while the rejected one is being removed", async () => {
+  stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+  answerToNewToken = async () => json({}, 401);
+  const remove = browser.storage.local.remove.getMockImplementation()!;
+  browser.storage.local.remove.mockImplementationOnce((key) => new Promise((resolve) => setTimeout(() => resolve(remove(key)), 100)));
+  const rejected = browser.runtime.sendMessage({ action: "getSyncStatus" });
+  await vi.advanceTimersByTimeAsync(50);
+
+  const saving = browser.runtime.sendMessage({ action: "saveApiToken", data: OLD_TOKEN });
+  await vi.advanceTimersByTimeAsync(100);
+  await Promise.all([rejected, saving]);
+
+  expect(storedToken()).toEqual({ testToken: OLD_TOKEN });
+});
+
 it("keeps the collections of the current account when those of the previous one arrive later", async () => {
   let answerCollections!: (response: Response) => void;
   answerToNewToken = async (request) => {
