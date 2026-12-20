@@ -25,7 +25,7 @@ const failures: [string, () => Promise<Response>, string][] = [
 const { browser, el, openOptions, storageChanged } = setupOptionsTest();
 
 let stored: Record<string, unknown>;
-let answerToNewToken: () => Promise<Response>;
+let answerToNewToken: (request: Request) => Promise<Response>;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const user = (fullName: string) => json({ result: true, user: { _id: 1, fullName } });
@@ -56,7 +56,7 @@ beforeEach(async () => {
   browser.bookmarks.getTree.mockResolvedValue([]);
 
   vi.stubGlobal("fetch", async (request: Request) => {
-    if (request.headers.get("Authorization") === `Bearer ${NEW_TOKEN}`) return answerToNewToken();
+    if (request.headers.get("Authorization") === `Bearer ${NEW_TOKEN}`) return answerToNewToken(request);
     return request.url.endsWith("/user") ? user("Old User") : json({ result: true, items: [] });
   });
   for (const level of ["log", "info", "warn"] as const) vi.spyOn(console, level).mockImplementation(() => {});
@@ -307,6 +307,78 @@ it("shows the new account in the popup after a switch to another account", async
   await connectWith(NEW_TOKEN);
 
   expect(await popupName()).toBe("New User");
+});
+
+it("does not bring the old account back to the popup when its name arrives after the switch", async () => {
+  const popupStatus = () => browser.runtime.sendMessage({ action: "getSyncStatus" });
+  let answer!: (response: Response) => void;
+  answerToNewToken = () => new Promise((resolve) => (answer = resolve));
+  stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+  const early = popupStatus();
+  await vi.advanceTimersByTimeAsync(0);
+
+  await browser.runtime.sendMessage({ action: "saveApiToken", data: OLD_TOKEN });
+  answer(user("New User"));
+  await early;
+
+  expect(((await popupStatus()).data as SyncStatus).userName).toBe("Old User");
+});
+
+it("keeps the collections of the current account when those of the previous one arrive later", async () => {
+  let answerCollections!: (response: Response) => void;
+  answerToNewToken = async (request) => {
+    if (request.url.endsWith("/user")) return user("New User");
+    if (request.url.endsWith("/collections")) return new Promise((resolve) => (answerCollections = resolve));
+    return json({ result: true, items: [] });
+  };
+  await openOptions();
+  await browser.runtime.sendMessage({ action: "saveApiToken", data: NEW_TOKEN });
+  await vi.advanceTimersByTimeAsync(1000);
+  await browser.runtime.sendMessage({ action: "saveApiToken", data: OLD_TOKEN });
+  await vi.advanceTimersByTimeAsync(1000);
+  el("raindrop-collection").appendChild.mockClear();
+
+  answerCollections(json({ result: true, items: [{ _id: 7, title: "Previous", count: 0 }] }));
+  await vi.advanceTimersByTimeAsync(1000);
+
+  expect(connectionText()).toBe("Connected as Old User");
+  expect(el("raindrop-collection").appendChild).not.toHaveBeenCalled();
+});
+
+describe("two pages check tokens at the same time", () => {
+  let answerFirst!: (response: Response) => void;
+  let first: Promise<MessageResponse>;
+
+  beforeEach(async () => {
+    answerToNewToken = () => new Promise((resolve) => (answerFirst = resolve));
+    first = browser.runtime.sendMessage({ action: "saveApiToken", data: NEW_TOKEN });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("keeps the token entered last when the first check ends last", async () => {
+    await browser.runtime.sendMessage({ action: "saveApiToken", data: "example-last-token" });
+    answerFirst(user("New User"));
+
+    expect(await first).toEqual({ success: false, tokenCheck: "unverified" });
+    expect(storedToken()).toEqual({ testToken: "example-last-token" });
+  });
+
+  it("accepts the same token on both", async () => {
+    answerToNewToken = async () => user("New User");
+    await browser.runtime.sendMessage({ action: "saveApiToken", data: NEW_TOKEN });
+    answerFirst(user("New User"));
+
+    expect((await first).success).toBe(true);
+    expect(storedToken()).toEqual({ testToken: NEW_TOKEN });
+  });
+
+  it("saves the first token when the last one is rejected", async () => {
+    await browser.runtime.sendMessage({ action: "saveApiToken", data: "example-tok€n" });
+    answerFirst(user("New User"));
+
+    expect((await first).success).toBe(true);
+    expect(storedToken()).toEqual({ testToken: NEW_TOKEN });
+  });
 });
 
 it("ends up connected when the old token is rejected just before the new one is saved", async () => {

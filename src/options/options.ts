@@ -446,12 +446,19 @@ async function loadFirefoxFolders(): Promise<void> {
   }
 }
 
+let collectionLoads = 0;
+let shownCollectionLoad = 0;
+
 // Load Raindrop collections
 async function loadRaindropCollections(): Promise<void> {
+  const load = ++collectionLoads;
   try {
     const response = await sendMessage("getCollections");
+    // A slower answer to an earlier load may list the collections of the previous account.
+    if (load < shownCollectionLoad) return;
 
     if (response.success && response.data) {
+      shownCollectionLoad = load;
       raindropCollections = response.data as Collection[];
 
       raindropCollectionSelect.innerHTML = '<option value="">Select a collection...</option>';

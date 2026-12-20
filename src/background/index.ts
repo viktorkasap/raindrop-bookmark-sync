@@ -45,6 +45,8 @@ async function initialize(): Promise<void> {
 // ==================== Message Handlers ====================
 
 let disconnectCount = 0;
+let checkCount = 0;
+let lastSaved = { check: 0, token: "" };
 
 function canBeSentInHeader(token: string): boolean {
   try {
@@ -60,6 +62,7 @@ async function checkAndSaveToken(token: string): Promise<MessageResponse> {
   if (!canBeSentInHeader(token)) return { success: false, tokenCheck: "invalid" };
 
   const disconnectsBefore = disconnectCount;
+  const check = ++checkCount;
   let user: User;
   try {
     user = await getCurrentUser(token);
@@ -69,6 +72,9 @@ async function checkAndSaveToken(token: string): Promise<MessageResponse> {
   }
   // Saving the token now would undo a Disconnect made during the check.
   if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
+  // Two pages can check tokens at once: the one entered last wins, whichever check ends last.
+  if (check < lastSaved.check && token !== lastSaved.token) return { success: false, tokenCheck: "unverified" };
+  lastSaved = { check: Math.max(check, lastSaved.check), token };
   await saveApiToken(token);
   clearCachedUser();
   return { success: true, data: user };
