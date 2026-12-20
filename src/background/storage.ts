@@ -7,6 +7,7 @@ import {
   SyncSettings,
   FolderMapping,
   BookmarkLink,
+  SentCreation,
   SyncStats,
   SyncErrorEntry,
   STORAGE_KEYS,
@@ -150,10 +151,14 @@ export async function saveFolderMappings(mappings: FolderMapping[]): Promise<voi
   }
 }
 
+async function readFolderMappings(): Promise<FolderMapping[]> {
+  const result = await browser.storage.local.get(STORAGE_KEYS.FOLDER_MAPPINGS);
+  return (result[STORAGE_KEYS.FOLDER_MAPPINGS] as FolderMapping[]) || [];
+}
+
 export async function getFolderMappings(): Promise<FolderMapping[]> {
   try {
-    const result = await browser.storage.local.get(STORAGE_KEYS.FOLDER_MAPPINGS);
-    return (result[STORAGE_KEYS.FOLDER_MAPPINGS] as FolderMapping[]) || [];
+    return await readFolderMappings();
   } catch (error) {
     logger.error("Failed to get folder mappings", error);
     return [];
@@ -197,34 +202,47 @@ export async function addFolderMapping(mapping: FolderMapping): Promise<FolderMa
 }
 
 export async function removeFolderMapping(mappingId: string): Promise<void> {
-  const mappings = await getFolderMappings();
+  await storageLock.run(async () => {
+    // A failed read throws here, before anything is removed.
+    const sentCreations = await getSentCreations();
+    const links = await readBookmarkLinks();
+    const mappings = await readFolderMappings();
 
-  // Find mapping to be removed and its children (recursively if needed, though depth 1 is common)
-  const idsToRemove = new Set<string>([mappingId]);
+    // Find mapping to be removed and its children (recursively if needed, though depth 1 is common)
+    const idsToRemove = new Set<string>([mappingId]);
 
-  // One pass for children is enough for depth 1, but let's be more robust
-  let added;
-  do {
-    added = false;
-    for (const m of mappings) {
-      if (m.parentMappingId && idsToRemove.has(m.parentMappingId) && !idsToRemove.has(m.id)) {
-        idsToRemove.add(m.id);
-        added = true;
+    // One pass for children is enough for depth 1, but let's be more robust
+    let added;
+    do {
+      added = false;
+      for (const m of mappings) {
+        if (m.parentMappingId && idsToRemove.has(m.parentMappingId) && !idsToRemove.has(m.id)) {
+          idsToRemove.add(m.id);
+          added = true;
+        }
       }
-    }
-  } while (added);
+    } while (added);
 
-  const filtered = mappings.filter((m) => !idsToRemove.has(m.id));
-  await saveFolderMappings(filtered);
+    const filtered = mappings.filter((m) => !idsToRemove.has(m.id));
+    await saveFolderMappings(filtered);
 
-  // Also remove associated bookmark links for ALL removed mappings
-  const links = await getBookmarkLinks();
-  const filteredLinks = links.filter((l) => !idsToRemove.has(l.mappingId));
-  await saveBookmarkLinks(filteredLinks);
+    // Also remove associated bookmark links for ALL removed mappings
+    // and everything sent to their collections without an answer.
+    const filteredLinks = links
+      .filter((l) => !idsToRemove.has(l.mappingId))
+      .map((l) => (l.sent && idsToRemove.has(l.sent.mappingId) ? { ...l, sent: undefined } : l));
+    // A move to a mapping that stays was sent without an answer: its link goes
+    // with the old mapping, so the next pass has to find the raindrop by URL.
+    const movedOut = links.flatMap((l) =>
+      idsToRemove.has(l.mappingId) && l.sent && !idsToRemove.has(l.sent.mappingId) ? [{ ...l.sent, firefoxId: l.firefoxId }] : []
+    );
+    const creations = sentCreations.filter((c) => !idsToRemove.has(c.mappingId));
+    await _saveBookmarkLinks(filteredLinks, [...creations, ...movedOut]);
 
-  logger.info("Removed folder mapping(s) and associated links", {
-    removedMappings: idsToRemove.size,
-    removedLinks: links.length - filteredLinks.length,
+    logger.info("Removed folder mapping(s) and associated links", {
+      removedMappings: idsToRemove.size,
+      removedLinks: links.length - filteredLinks.length,
+    });
   });
 }
 
@@ -252,10 +270,11 @@ export async function findMappingByRaindropId(raindropCollectionId: number): Pro
 // ==================== Bookmark Links ====================
 
 // Internal save — no lock, used by functions that already hold storageLock
-async function _saveBookmarkLinks(links: BookmarkLink[]): Promise<void> {
+async function _saveBookmarkLinks(links: BookmarkLink[], creations?: SentCreation[]): Promise<void> {
   try {
     await browser.storage.local.set({
       [STORAGE_KEYS.BOOKMARK_LINKS]: links,
+      ...(creations && { [STORAGE_KEYS.SENT_CREATIONS]: creations }),
     });
     logger.debug("Bookmark links saved", { count: links.length });
   } catch (error) {
@@ -264,15 +283,19 @@ async function _saveBookmarkLinks(links: BookmarkLink[]): Promise<void> {
   }
 }
 
-// External save — acquires lock, safe for callers outside storageLock
-export async function saveBookmarkLinks(links: BookmarkLink[]): Promise<void> {
-  return storageLock.run(() => _saveBookmarkLinks(links));
+/** Forgets every baseline: the links with their sent versions and the sent creations. */
+export async function clearLinksAndSentCreations(): Promise<void> {
+  return storageLock.run(() => _saveBookmarkLinks([], []));
+}
+
+async function readBookmarkLinks(): Promise<BookmarkLink[]> {
+  const result = await browser.storage.local.get(STORAGE_KEYS.BOOKMARK_LINKS);
+  return (result[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[]) || [];
 }
 
 export async function getBookmarkLinks(): Promise<BookmarkLink[]> {
   try {
-    const result = await browser.storage.local.get(STORAGE_KEYS.BOOKMARK_LINKS);
-    return (result[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[]) || [];
+    return await readBookmarkLinks();
   } catch (error) {
     logger.error("Failed to get bookmark links", error);
     return [];
@@ -299,9 +322,10 @@ export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
   });
 }
 
+/** Returns null when the link is gone; throws when the links cannot be read or saved. */
 export async function updateBookmarkLink(linkId: string, updates: Partial<BookmarkLink>): Promise<BookmarkLink | null> {
   return storageLock.run(async () => {
-    const links = await getBookmarkLinks();
+    const links = await readBookmarkLinks();
     const index = links.findIndex((l) => l.id === linkId);
 
     if (index === -1) return null;
@@ -354,6 +378,30 @@ export async function findBookmarkLinkByUrl(url: string): Promise<BookmarkLink |
 export async function getBookmarkLinksForMapping(mappingId: string): Promise<BookmarkLink[]> {
   const links = await getBookmarkLinks();
   return links.filter((l) => l.mappingId === mappingId);
+}
+
+// ==================== Sent Creations ====================
+
+/** Unlike the other getters, throws when the read fails: an empty list would mean that nothing waits for an answer. */
+export async function getSentCreations(): Promise<SentCreation[]> {
+  const result = await browser.storage.local.get(STORAGE_KEYS.SENT_CREATIONS);
+  return (result[STORAGE_KEYS.SENT_CREATIONS] as SentCreation[]) || [];
+}
+
+export async function addSentCreations(creations: SentCreation[]): Promise<void> {
+  return storageLock.run(async () => {
+    const resent = new Set(creations.map((c) => c.firefoxId));
+    const kept = (await getSentCreations()).filter((c) => !resent.has(c.firefoxId));
+    await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: [...kept, ...creations] });
+  });
+}
+
+export async function removeSentCreations(firefoxIds: Set<string>): Promise<void> {
+  return storageLock.run(async () => {
+    const saved = await getSentCreations();
+    const kept = saved.filter((c) => !firefoxIds.has(c.firefoxId));
+    if (kept.length !== saved.length) await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: kept });
+  });
 }
 
 // ==================== Sync Stats ====================

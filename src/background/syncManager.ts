@@ -1,8 +1,8 @@
 // Sync Manager - Core synchronization logic
 
-import { FolderMapping, BookmarkLink, SyncErrorEntry, SyncErrorType } from "../types/storage";
+import { FolderMapping, BookmarkLink, SentVersion, SentCreation, SyncErrorEntry, SyncErrorType } from "../types/storage";
 import { SyncStatus } from "../types/messages";
-import { Raindrop, Collection } from "../types/raindrop";
+import { Raindrop, Collection, MAX_RAINDROPS_PER_REQUEST } from "../types/raindrop";
 import {
   getSettings,
   updateSettings,
@@ -11,10 +11,13 @@ import {
   updateFolderMapping,
   removeFolderMapping,
   getBookmarkLinks,
-  saveBookmarkLinks,
+  clearLinksAndSentCreations,
   addBookmarkLink,
   updateBookmarkLink,
   removeBookmarkLink,
+  getSentCreations,
+  addSentCreations,
+  removeSentCreations,
   updateSyncStats,
   getSyncStats,
   setSyncErrors,
@@ -368,6 +371,119 @@ function buildLink(
   };
 }
 
+/**
+ * Decides from what Raindrop holds now whether the sent version arrived, and
+ * returns the link with the baseline that follows from it. Anything but the
+ * sent version leaves the old baseline, so a third version is a conflict.
+ */
+async function settleSentVersion(link: BookmarkLink, sent: SentVersion, raindropSide: BookmarkSnapshot): Promise<BookmarkLink> {
+  const arrived = raindropSide.hash === sent.contentHash && raindropSide.mappingId === sent.mappingId;
+  const updates: Partial<BookmarkLink> = { ...(arrived ? sent : {}), sent: undefined };
+  await updateBookmarkLink(link.id, updates);
+  return { ...link, ...updates };
+}
+
+function sentVersionOf(node: Bookmarks.BookmarkTreeNode, mappingId: string): SentVersion {
+  return { url: node.url!, title: node.title, contentHash: computeBookmarkHash(node.url!, node.title), mappingId };
+}
+
+/**
+ * Sends a write whose sent version is already saved. The version is forgotten
+ * when Raindrop certainly did not carry the write out: the same version found
+ * there later comes from somewhere else.
+ */
+async function sendOrForget<T>(send: () => Promise<T>, forget: () => Promise<unknown>): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    if ((error as { refused?: boolean }).refused) await forget();
+    throw error;
+  }
+}
+
+/**
+ * Links every bookmark whose creation was sent without an answer to the
+ * raindrop found by the sent URL, with the sent version as the baseline: the
+ * per-link pass then handles whatever happened to the bookmark since. A
+ * creation that is not found in its collection is forgotten.
+ *
+ * Returns the number of linked bookmarks, the bookmarks that still wait with
+ * their sent URLs, and the raindrops that still wait: no second copy of them
+ * may be created.
+ */
+async function settleSentCreations(
+  raindropsByMapping: Map<string, Raindrop[]>,
+  unavailable: Set<string>,
+  checkLock: LockCheck,
+  recordError: (type: SyncErrorType, message: string) => void
+): Promise<{ linked: number; waiting: Map<string, string>; waitingRaindrops: Set<number> }> {
+  const waiting = new Map<string, string>();
+  const waitingRaindrops = new Set<number>();
+  const creations = await getSentCreations();
+  if (creations.length === 0) return { linked: 0, waiting, waitingRaindrops };
+
+  const links = await getBookmarkLinks();
+  const linkedFirefoxIds = new Set(links.map((l) => l.firefoxId));
+  const linkedRaindropIds = new Set(links.map((l) => l.raindropId));
+  const key = (mappingId: string, url: string) => `${mappingId} ${normalizeUrl(url)}`;
+  const unlinkedByUrl = new Map<string, Raindrop[]>();
+  for (const mappingId of new Set(creations.map((c) => c.mappingId))) {
+    for (const r of raindropsByMapping.get(mappingId) ?? []) {
+      if (linkedRaindropIds.has(r._id)) continue;
+      const k = key(mappingId, r.link);
+      const sameUrl = unlinkedByUrl.get(k);
+      // Last one first, as adoption picks it: otherwise Full Resync would link
+      // another of several equal raindrops, one without the later edits.
+      if (sameUrl) sameUrl.unshift(r);
+      else unlinkedByUrl.set(k, [r]);
+    }
+  }
+
+  const matches = new Map<SentCreation, Raindrop>();
+  const match = (isMatch: (r: Raindrop, sent: SentCreation) => boolean): void => {
+    for (const sent of creations) {
+      if (matches.has(sent) || unavailable.has(sent.mappingId) || linkedFirefoxIds.has(sent.firefoxId)) continue;
+      const sameUrl = unlinkedByUrl.get(key(sent.mappingId, sent.url)) ?? [];
+      const index = sameUrl.findIndex((r) => isMatch(r, sent));
+      if (index !== -1) matches.set(sent, sameUrl.splice(index, 1)[0]);
+    }
+  };
+  // Exact matches first: otherwise a raindrop edited in Raindrop leaves its
+  // bookmark to take the raindrop of another one with the same URL.
+  match((r, sent) => computeRaindropHash(r.link, r.title) === sent.contentHash);
+  match(() => true);
+
+  let linked = 0;
+  const settled = new Set<string>();
+  for (const sent of creations) {
+    if (unavailable.has(sent.mappingId)) {
+      waiting.set(sent.firefoxId, sent.url);
+      continue;
+    }
+    const raindrop = matches.get(sent);
+    if (raindrop) {
+      await checkLock();
+      try {
+        await addBookmarkLink(buildLink(sent.firefoxId, raindrop._id, sent.url, sent.title, sent.contentHash, sent.mappingId));
+        linked++;
+      } catch (error) {
+        waiting.set(sent.firefoxId, sent.url);
+        waitingRaindrops.add(raindrop._id);
+        recordError("sync", `Failed to link "${sent.title}": ${error}`);
+        continue;
+      }
+    }
+    settled.add(sent.firefoxId);
+  }
+  await checkLock();
+  try {
+    await removeSentCreations(settled);
+  } catch (error) {
+    recordError("sync", `Failed to forget the sent bookmarks: ${error}`);
+  }
+  return { linked, waiting, waitingRaindrops };
+}
+
 export interface ReconcileResult {
   pushed: number; // browser→Raindrop updates/moves of linked bookmarks
   pulled: number; // Raindrop→browser updates/moves/resurrections
@@ -489,9 +605,13 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
     // collection that has no mapping yet, and the other way round.
     const snapshotIncomplete = treeWalkFailed || unavailable.size > 0;
 
+    const sentCreations = await settleSentCreations(raindropsByMapping, unavailable, checkLock, recordError);
+    result.adopted += sentCreations.linked;
+
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
     const allLinks = await getBookmarkLinks();
-    for (const link of allLinks) {
+    for (const storedLink of allLinks) {
+      let link = storedLink;
       if (!mappingById.has(link.mappingId) || unavailable.has(link.mappingId)) continue;
       const bLoc = browserLoc.get(link.firefoxId);
       const rLoc = raindropLoc.get(link.raindropId);
@@ -528,7 +648,6 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
         }
       }
 
-      const base: BookmarkSnapshot = { hash: link.contentHash, mappingId: link.mappingId };
       const browserSnap =
         bLoc && bLoc.node.url
           ? {
@@ -543,6 +662,17 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
           }
         : null;
 
+      if (link.sent && raindropSnap) {
+        await checkLock();
+        try {
+          link = await settleSentVersion(link, link.sent, raindropSnap);
+        } catch (error) {
+          recordError("sync", `Reconcile failed for "${link.title}": ${error}`);
+          continue;
+        }
+      }
+
+      const base: BookmarkSnapshot = { hash: link.contentHash, mappingId: link.mappingId };
       const action = decideBookmarkAction(base, browserSnap, raindropSnap);
       if (action === "none") continue;
 
@@ -558,12 +688,18 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
             if (bLoc!.mappingId !== link.mappingId) {
               updates.collection = { $id: target.raindropCollectionId }; // move preserves _id
             }
-            await updateRaindrop(link.raindropId, updates);
+            const sent = sentVersionOf(bLoc!.node, bLoc!.mappingId);
+            await updateBookmarkLink(link.id, { sent });
+            await sendOrForget(
+              () => updateRaindrop(link.raindropId, updates),
+              async () => {
+                await checkLock();
+                await updateBookmarkLink(link.id, { sent: undefined });
+              }
+            );
             await updateBookmarkLink(link.id, {
-              url: bLoc!.node.url!,
-              title: bLoc!.node.title,
-              contentHash: browserSnap!.hash,
-              mappingId: bLoc!.mappingId,
+              ...sent,
+              sent: undefined,
               lastModified: Date.now(),
               syncStatus: "synced",
             });
@@ -644,19 +780,25 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
       linkedRaindropIds.add(l.raindropId);
       linkedUrls.add(normalizeUrl(l.url));
     }
+    // A raindrop with the URL of a waiting bookmark may turn out to be its own.
+    for (const [firefoxId, sentUrl] of sentCreations.waiting) {
+      linkedUrls.add(normalizeUrl(sentUrl));
+      const url = browserLoc.get(firefoxId)?.node.url;
+      if (url) linkedUrls.add(normalizeUrl(url));
+    }
 
     for (const m of allMappings) {
       if (unavailable.has(m.id)) continue;
 
       const unlinkedDropByUrl = new Map<string, Raindrop>();
       for (const r of raindropsByMapping.get(m.id) ?? []) {
-        if (!linkedRaindropIds.has(r._id)) unlinkedDropByUrl.set(normalizeUrl(r.link), r);
+        if (!linkedRaindropIds.has(r._id) && !sentCreations.waitingRaindrops.has(r._id)) unlinkedDropByUrl.set(normalizeUrl(r.link), r);
       }
 
       // Phase 2: browser-only bookmarks → adopt by URL, else create in Raindrop.
       const toCreate: Bookmarks.BookmarkTreeNode[] = [];
       for (const node of browserByMapping.get(m.id) ?? []) {
-        if (!node.url || !isValidSyncUrl(node.url) || linkedFirefoxIds.has(node.id)) continue;
+        if (!node.url || !isValidSyncUrl(node.url) || linkedFirefoxIds.has(node.id) || sentCreations.waiting.has(node.id)) continue;
         const normalized = normalizeUrl(node.url);
         const match = unlinkedDropByUrl.get(normalized);
         if (match) {
@@ -684,19 +826,30 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
           toCreate.push(node);
         }
       }
-      if (toCreate.length > 0) {
-        await checkLock();
-        try {
-          const created = await createRaindrops(
-            toCreate.map((b) => ({
-              link: b.url!,
-              title: titleForRaindrop(b.url!, b.title),
-              collection: { $id: m.raindropCollectionId },
-            }))
+      try {
+        // One request at a time, to save no more sent versions than one request needs.
+        for (let i = 0; i < toCreate.length; i += MAX_RAINDROPS_PER_REQUEST) {
+          const batch = toCreate.slice(i, i + MAX_RAINDROPS_PER_REQUEST);
+          const forgetBatch = async () => {
+            await checkLock();
+            await removeSentCreations(new Set(batch.map((b) => b.id)));
+          };
+          await checkLock();
+          await addSentCreations(batch.map((b) => ({ ...sentVersionOf(b, m.id), firefoxId: b.id })));
+          const created = await sendOrForget(
+            () =>
+              createRaindrops(
+                batch.map((b) => ({
+                  link: b.url!,
+                  title: titleForRaindrop(b.url!, b.title),
+                  collection: { $id: m.raindropCollectionId },
+                }))
+              ),
+            forgetBatch
           );
           await checkLock();
           // Splice-match back by URL — never link the same bookmark twice.
-          const remaining = [...toCreate];
+          const remaining = [...batch];
           for (const createdDrop of created) {
             const idx = remaining.findIndex((b) => b.url && urlsMatch(b.url, createdDrop.link));
             if (idx === -1) continue;
@@ -714,10 +867,12 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
             linkedUrls.add(normalizeUrl(createdDrop.link));
             result.createdInRaindrop++;
           }
-        } catch (error) {
-          if (error instanceof SyncStoppedError) throw error;
-          recordError("create", `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
+          // Also the ones missing from the answer: Raindrop leaves out an item it did not accept.
+          await forgetBatch();
         }
+      } catch (error) {
+        if (error instanceof SyncStoppedError) throw error;
+        recordError("create", `Bulk create in Raindrop failed for ${m.folderName}: ${error}`);
       }
 
       // Phase 3: raindrop-only → create in browser (URL-dedup loop-killer kept).
@@ -1006,7 +1161,7 @@ export async function performFullResync(): Promise<{
   // global reconcile N times, attributing everything to the first mapping.
   try {
     const r = await withReconcileLock(async (checkLock) => {
-      await saveBookmarkLinks([]);
+      await clearLinksAndSentCreations();
       return runReconcilePass(checkLock);
     });
     if (!r) return { success: false, results, errors, busy: true };

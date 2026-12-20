@@ -22,6 +22,22 @@ export interface FolderMapping {
   lastSync: number; // timestamp
 }
 
+/**
+ * The bookmark as it was last sent to Raindrop, kept until the answer arrives:
+ * without one it is unknown whether Raindrop has this version.
+ */
+export interface SentVersion {
+  url: string;
+  title: string;
+  contentHash: string;
+  mappingId: string;
+}
+
+/** The sent version of a bookmark that has no link yet: its raindrop was being created. */
+export interface SentCreation extends SentVersion {
+  firefoxId: string;
+}
+
 export interface BookmarkLink {
   id: string; // unique link ID
   firefoxId: string;
@@ -33,6 +49,7 @@ export interface BookmarkLink {
   syncStatus: "synced" | "pending" | "conflict" | "error";
   mappingId: string; // reference to FolderMapping
   errorMessage?: string;
+  sent?: SentVersion;
 }
 
 export interface SyncStats {
@@ -64,6 +81,7 @@ export const STORAGE_KEYS = {
   SYNC_SETTINGS: "sync_settings",
   FOLDER_MAPPINGS: "folder_mappings",
   BOOKMARK_LINKS: "bookmark_links",
+  SENT_CREATIONS: "sent_creations",
   SYNC_STATS: "sync_stats",
   SYNC_ERRORS: "sync_errors",
 } as const;

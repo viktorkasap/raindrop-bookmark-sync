@@ -10,6 +10,7 @@ import {
   CollectionsResponse,
   RaindropsResponse,
   RaindropApiResponse,
+  MAX_RAINDROPS_PER_REQUEST,
 } from "../types/raindrop";
 import ky, { type Options, HTTPError } from "ky";
 import { getApiToken, clearApiToken, withStorageLock } from "./storage";
@@ -47,7 +48,7 @@ const rateLimiter = new RateLimiter();
 async function getAccessToken(): Promise<string> {
   const token = await getApiToken();
   if (!token) {
-    throw new Error("Not authenticated. Please add your Test Token in Settings.");
+    throw Object.assign(new Error("Not authenticated. Please add your Test Token in Settings."), { refused: true });
   }
   return token;
 }
@@ -116,6 +117,15 @@ const api = ky.create({
   },
 });
 
+/** Raindrop answers a write with such a status only when it carried out no part of it. */
+function isRefusal(status: number | undefined): boolean {
+  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+}
+
+/**
+ * Throws an error with `refused: true` when the request certainly changed
+ * nothing in Raindrop: it was not sent, or every attempt was refused.
+ */
 async function apiRequest<T>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   endpoint: string,
@@ -131,6 +141,7 @@ async function apiRequest<T>(
   const path = endpoint.replace(/^\//, "");
 
   const abort = new AbortController();
+  let mayHaveArrived = false;
   const options: Options = {
     method,
     signal: abort.signal,
@@ -138,6 +149,13 @@ async function apiRequest<T>(
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
+    },
+    hooks: {
+      beforeRetry: [
+        ({ error }) => {
+          if (!isRefusal((error as Partial<HTTPError>).response?.status)) mayHaveArrived = true;
+        },
+      ],
     },
   };
   if (data && (method === "POST" || method === "PUT")) {
@@ -163,6 +181,7 @@ async function apiRequest<T>(
       // Errors are logged whole, and these two fields hold the Authorization header.
       delete error.request;
       delete error.options;
+      error.refused = !mayHaveArrived && isRefusal(error.status);
       throw error;
     })
     .finally(() => clearTimeout(timer));
@@ -305,12 +324,10 @@ export async function createRaindrop(data: CreateRaindropData): Promise<Raindrop
 export async function createRaindrops(items: CreateRaindropData[]): Promise<Raindrop[]> {
   if (items.length === 0) return [];
 
-  // Raindrop API allows max 100 items per bulk request
-  const CHUNK_SIZE = 100;
   const results: Raindrop[] = [];
 
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < items.length; i += MAX_RAINDROPS_PER_REQUEST) {
+    const chunk = items.slice(i, i + MAX_RAINDROPS_PER_REQUEST);
     const response = await apiRequest<{ result: boolean; items: Raindrop[] }>("POST", "/raindrops", { items: chunk });
 
     if (response.result && response.items) {
