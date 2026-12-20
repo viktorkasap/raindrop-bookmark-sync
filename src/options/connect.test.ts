@@ -1,7 +1,7 @@
 // Save & Connect and Update Token, with the real background behind the page: only the browser and the network are fake.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MessageRequest, MessageResponse } from "../types/messages";
+import type { MessageRequest, MessageResponse, SyncStatus } from "../types/messages";
 import { DEFAULT_SYNC_SETTINGS, STORAGE_KEYS } from "../types/storage";
 import { mapping, setupOptionsTest } from "./optionsTestHelpers";
 
@@ -22,13 +22,21 @@ const failures: [string, () => Promise<Response>, string][] = [
   ["Raindrop rejects the token", async () => json({}, 401), INVALID],
 ];
 
-const { browser, el, openOptions } = setupOptionsTest();
+const { browser, el, openOptions, storageChanged } = setupOptionsTest();
 
 let stored: Record<string, unknown>;
 let answerToNewToken: () => Promise<Response>;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const user = (fullName: string) => json({ result: true, user: { _id: 1, fullName } });
+/** Replaces the storage and tells the listeners which keys changed, as the browser does. */
+function store(next: Record<string, unknown>): void {
+  const before = stored;
+  stored = next;
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(next)])].filter((key) => before[key] !== next[key]);
+  if (keys.length) storageChanged(Object.fromEntries(keys.map((key) => [key, { oldValue: before[key], newValue: next[key] }])));
+}
+const sent = (action: string) => browser.runtime.sendMessage.mock.calls.filter(([message]) => message.action === action).length;
 const storedToken = () => stored[STORAGE_KEYS.API_TOKEN];
 const connectionText = () => el("connection-status").querySelector(".status-text").textContent;
 
@@ -39,9 +47,12 @@ beforeEach(async () => {
     [STORAGE_KEYS.SYNC_SETTINGS]: { ...DEFAULT_SYNC_SETTINGS, enabled: true },
   };
   browser.storage.local.get.mockImplementation(async () => structuredClone(stored));
-  browser.storage.local.set.mockImplementation(async (items) => void Object.assign(stored, structuredClone(items)));
-  browser.storage.local.remove.mockImplementation(async (key) => void delete stored[key]);
-  browser.storage.local.clear.mockImplementation(async () => void (stored = {}));
+  browser.storage.local.set.mockImplementation(async (items) => store({ ...stored, ...structuredClone(items) }));
+  browser.storage.local.remove.mockImplementation(async (key) => {
+    const { [key]: _removed, ...rest } = stored;
+    store(rest);
+  });
+  browser.storage.local.clear.mockImplementation(async () => store({}));
   browser.bookmarks.getTree.mockResolvedValue([]);
 
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -118,6 +129,151 @@ describe("Save & Connect", () => {
   });
 });
 
+it("calls a token invalid when it has a character that cannot be sent in a request", async () => {
+  await openOptions();
+
+  await connectWith("example-tok€n");
+
+  expect(el("sync-status-msg").textContent).toBe(INVALID);
+  expect(storedToken()).toEqual({ testToken: OLD_TOKEN });
+});
+
+describe("the saved token is gone while the page is open", () => {
+  it("shows that Raindrop rejected it and keeps the mappings", async () => {
+    stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+    answerToNewToken = async () => user("New User");
+    await openOptions();
+    answerToNewToken = async () => json({}, 401);
+
+    await browser.runtime.sendMessage({ action: "getCollections" });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(connectionText()).toBe("Not connected");
+    expect(el("save-token-btn").textContent).toBe("Save & Connect");
+    expect(el("sync-now-btn").disabled).toBe(true);
+    expect(el("mappings-list").innerHTML).toContain(`data-id="${mapping.id}"`);
+  });
+
+  it("shows a disconnect made in the popup", async () => {
+    await openOptions();
+
+    await browser.runtime.sendMessage({ action: "logout" });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(connectionText()).toBe("Not connected");
+    expect(el("mappings-list").innerHTML).not.toContain(`data-id="${mapping.id}"`);
+  });
+});
+
+describe("another page saves a token", () => {
+  let answer!: (response: Response) => void;
+  let saving: Promise<MessageResponse>;
+
+  beforeEach(() => {
+    answerToNewToken = () => new Promise((resolve) => (answer = resolve));
+  });
+
+  async function startSaving(): Promise<void> {
+    saving = browser.runtime.sendMessage({ action: "saveApiToken", data: NEW_TOKEN });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  async function finishSaving(): Promise<void> {
+    answerToNewToken = async () => user("New User");
+    answer(user("New User"));
+    await saving;
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+
+  it.each([
+    ["first", undefined, "Not connected"],
+    ["new", { testToken: OLD_TOKEN }, "Connected as Old User"],
+  ])("shows the account of the %s token", async (_name, before, textBefore) => {
+    stored[STORAGE_KEYS.API_TOKEN] = before;
+    await startSaving();
+    await openOptions();
+    expect(connectionText()).toBe(textBefore);
+
+    await finishSaving();
+
+    expect(connectionText()).toBe("Connected as New User");
+    expect(el("save-token-btn").textContent).toBe("Update Token");
+    expect(el("add-mapping-btn").disabled).toBe(false);
+  });
+
+  it("keeps the text typed in the token field", async () => {
+    await startSaving();
+    await openOptions();
+    el("api-token").value = "example-typed-token";
+
+    await finishSaving();
+
+    expect(connectionText()).toBe("Connected as New User");
+    expect(el("api-token").value).toBe("example-typed-token");
+  });
+
+  it("leaves the list of browser folders alone, so a chosen folder stays chosen", async () => {
+    await startSaving();
+    await openOptions();
+    const before = sent("getFirefoxBookmarkTree");
+
+    await finishSaving();
+
+    expect(connectionText()).toBe("Connected as New User");
+    expect(sent("getFirefoxBookmarkTree")).toBe(before);
+  });
+
+  it("leaves the button of a running sync disabled", async () => {
+    await startSaving();
+    await openOptions();
+    el("sync-now-btn").disabled = true;
+
+    await finishSaving();
+
+    expect(connectionText()).toBe("Connected as New User");
+    expect(el("sync-now-btn").disabled).toBe(true);
+  });
+
+  it("shows a connection without a name when the name cannot be read", async () => {
+    await startSaving();
+    await openOptions();
+    answerToNewToken = async () => json({}, 403);
+    answer(user("New User"));
+    await saving;
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(connectionText()).toBe("Connected");
+    expect(el("sync-now-btn").disabled).toBe(false);
+  });
+
+  it("ignores a late answer about the token that was there when the page opened", async () => {
+    stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+    const opening = openOptions();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await browser.runtime.sendMessage({ action: "saveApiToken", data: OLD_TOKEN });
+    await vi.advanceTimersByTimeAsync(1000);
+    answer(user("New User"));
+    await opening;
+
+    expect(connectionText()).toBe("Connected as Old User");
+  });
+
+  it("ignores a late answer about a token that is already gone", async () => {
+    await openOptions();
+    await startSaving();
+    answer(user("New User"));
+    await saving;
+    await vi.advanceTimersByTimeAsync(0);
+
+    await browser.runtime.sendMessage({ action: "logout" });
+    answer(user("New User"));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(connectionText()).toBe("Not connected");
+  });
+});
+
 it.each([
   ["replaces the saved token", { testToken: OLD_TOKEN }],
   ["saves the first token", undefined],
@@ -125,6 +281,45 @@ it.each([
   stored[STORAGE_KEYS.API_TOKEN] = before;
   answerToNewToken = async () => user("New User");
   await openOptions();
+
+  await connectWith(NEW_TOKEN);
+
+  expect(storedToken()).toEqual({ testToken: NEW_TOKEN });
+  expect(connectionText()).toBe("Connected as New User");
+});
+
+it("reads the account and the lists once on the first connection", async () => {
+  delete stored[STORAGE_KEYS.API_TOKEN];
+  answerToNewToken = async () => user("New User");
+  await openOptions();
+
+  await connectWith(NEW_TOKEN);
+
+  expect(["getUser", "getCollections", "getFirefoxBookmarkTree"].map(sent)).toEqual([0, 1, 1]);
+});
+
+it("shows the new account in the popup after a switch to another account", async () => {
+  const popupName = async () => ((await browser.runtime.sendMessage({ action: "getSyncStatus" })).data as SyncStatus).userName;
+  answerToNewToken = async () => user("New User");
+  await openOptions();
+  expect(await popupName()).toBe("Old User");
+
+  await connectWith(NEW_TOKEN);
+
+  expect(await popupName()).toBe("New User");
+});
+
+it("ends up connected when the old token is rejected just before the new one is saved", async () => {
+  answerToNewToken = async () => {
+    answerToNewToken = async () => user("New User");
+    await browser.storage.local.remove(STORAGE_KEYS.API_TOKEN);
+    return user("New User");
+  };
+  await openOptions();
+  const [listener] = browser.storage.onChanged.addListener.mock.calls[0];
+  // The browser may deliver both changes after the page got its answer, while the lists are loading.
+  browser.storage.onChanged.addListener.mock.calls[0][0] = (...change: unknown[]) => void setTimeout(() => listener(...change), 100);
+  browser.bookmarks.getTree.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve([]), 1000)));
 
   await connectWith(NEW_TOKEN);
 

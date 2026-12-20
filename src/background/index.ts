@@ -46,7 +46,19 @@ async function initialize(): Promise<void> {
 
 let disconnectCount = 0;
 
+function canBeSentInHeader(token: string): boolean {
+  try {
+    new Headers({ Authorization: `Bearer ${token}` });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function checkAndSaveToken(token: string): Promise<MessageResponse> {
+  // Such a request fails without an answer, just like a lost network, but trying again cannot help.
+  if (!canBeSentInHeader(token)) return { success: false, tokenCheck: "invalid" };
+
   const disconnectsBefore = disconnectCount;
   let user: User;
   try {
@@ -58,6 +70,7 @@ async function checkAndSaveToken(token: string): Promise<MessageResponse> {
   // Saving the token now would undo a Disconnect made during the check.
   if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
   await saveApiToken(token);
+  clearCachedUser();
   return { success: true, data: user };
 }
 

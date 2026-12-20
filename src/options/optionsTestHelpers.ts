@@ -23,10 +23,10 @@ const browser = vi.hoisted(() => ({
   },
   bookmarks: {
     getTree: vi.fn(),
-    onCreated: { addListener: vi.fn() },
-    onRemoved: { addListener: vi.fn() },
-    onChanged: { addListener: vi.fn() },
-    onMoved: { addListener: vi.fn() },
+    onCreated: { addListener: vi.fn(), removeListener: vi.fn() },
+    onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
+    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+    onMoved: { addListener: vi.fn(), removeListener: vi.fn() },
   },
 }));
 vi.mock("webextension-polyfill", () => ({ default: browser }));
