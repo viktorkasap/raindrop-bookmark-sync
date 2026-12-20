@@ -84,7 +84,8 @@ const api = ky.create({
         // request (generic errors bypass the statusCodes check). Instead we
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
-        if (response.status === 401 && !options.context.keepSavedToken) {
+        // The rejected token may be one that is not saved yet or has been replaced since: the saved one stays.
+        if (response.status === 401 && options.context.token === (await getApiToken())) {
           logger.warn("Token is invalid, clearing...");
           await clearApiToken();
         }
@@ -130,7 +131,7 @@ async function apiRequest<T>(
   const options: Options = {
     method,
     signal: abort.signal,
-    context: { keepSavedToken: unsavedToken !== undefined },
+    context: { token },
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -346,7 +347,7 @@ export interface User {
   pro: boolean;
 }
 
-/** With `unsavedToken`, asks for the owner of that token and leaves the saved one alone, even on a 401. */
+/** With `unsavedToken`, asks for the owner of that token instead of the saved one. */
 export async function getCurrentUser(unsavedToken?: string): Promise<User> {
   const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user", undefined, unsavedToken);
 

@@ -298,6 +298,20 @@ it("reads the account and the lists once on the first connection", async () => {
   expect(["getUser", "getCollections", "getFirefoxBookmarkTree"].map(sent)).toEqual([0, 1, 1]);
 });
 
+it("disconnects when the saved token is entered again and Raindrop rejects it", async () => {
+  answerToNewToken = async () => user("New User");
+  stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+  await openOptions();
+  expect(connectionText()).toBe("Connected as New User");
+  answerToNewToken = async () => json({}, 401);
+
+  await connectWith(NEW_TOKEN);
+
+  expect(storedToken()).toBeUndefined();
+  expect(connectionText()).toBe("Not connected");
+  expect(el("sync-status-msg").textContent).toBe(INVALID);
+});
+
 it("shows the new account in the popup after a switch to another account", async () => {
   const popupName = async () => ((await browser.runtime.sendMessage({ action: "getSyncStatus" })).data as SyncStatus).userName;
   answerToNewToken = async () => user("New User");
@@ -322,6 +336,20 @@ it("does not bring the old account back to the popup when its name arrives after
   await early;
 
   expect(((await popupStatus()).data as SyncStatus).userName).toBe("Old User");
+});
+
+it("keeps the new token when Raindrop rejects the previous one after the switch", async () => {
+  let answer!: (response: Response) => void;
+  answerToNewToken = () => new Promise((resolve) => (answer = resolve));
+  stored[STORAGE_KEYS.API_TOKEN] = { testToken: NEW_TOKEN };
+  const early = browser.runtime.sendMessage({ action: "getSyncStatus" });
+  await vi.advanceTimersByTimeAsync(0);
+
+  await browser.runtime.sendMessage({ action: "saveApiToken", data: OLD_TOKEN });
+  answer(json({}, 401));
+  await early;
+
+  expect(storedToken()).toEqual({ testToken: OLD_TOKEN });
 });
 
 it("keeps the collections of the current account when those of the previous one arrive later", async () => {
