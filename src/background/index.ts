@@ -2,7 +2,7 @@
 
 import browser from "webextension-polyfill";
 import { logger } from "../utils/logger";
-import { getSettings, isAuthenticated, getApiToken, saveApiToken, clearApiToken, resetLocalState } from "./storage";
+import { getSettings, isAuthenticated, getApiToken, saveApiToken, resetLocalState, withStorageLock } from "./storage";
 import { registerBookmarkListeners, unregisterBookmarkListeners } from "./bookmarkListeners";
 import {
   setupPeriodicSync,
@@ -14,7 +14,7 @@ import {
   syncFolderWithChildren,
   clearCachedUser,
 } from "./syncManager";
-import { logout, getCurrentUser, getRootCollections, getChildCollections, getAllCollections } from "./raindropApi";
+import { logout, getCurrentUser, getRootCollections, getChildCollections, getAllCollections, type User } from "./raindropApi";
 import { MessageRequest, MessageResponse } from "../types/messages";
 
 // ==================== Initialization ====================
@@ -44,8 +44,46 @@ async function initialize(): Promise<void> {
 
 // ==================== Message Handlers ====================
 
+let disconnectCount = 0;
+let checkCount = 0;
+let lastSaved = { check: 0, token: "" };
+
+function canBeSentInHeader(token: string): boolean {
+  try {
+    new Headers({ Authorization: `Bearer ${token}` });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkAndSaveToken(token: string): Promise<MessageResponse> {
+  // Such a request fails without an answer, just like a lost network, but trying again cannot help.
+  if (!canBeSentInHeader(token)) return { success: false, tokenCheck: "invalid" };
+
+  const disconnectsBefore = disconnectCount;
+  const check = ++checkCount;
+  let user: User;
+  try {
+    user = await getCurrentUser(token);
+  } catch (error) {
+    logger.warn("The new token was not verified", error);
+    return { success: false, tokenCheck: (error as { status?: number }).status === 401 ? "invalid" : "unverified" };
+  }
+  return withStorageLock(async () => {
+    // Saving the token now would undo a Disconnect made during the check.
+    if (disconnectCount !== disconnectsBefore) return { success: false, tokenCheck: "unverified" };
+    // Two pages can check tokens at once: the one entered last wins, whichever check ends last.
+    if (check < lastSaved.check && token !== lastSaved.token) return { success: false, tokenCheck: "unverified" };
+    await saveApiToken(token);
+    lastSaved = { check: Math.max(check, lastSaved.check), token };
+    clearCachedUser();
+    return { success: true, data: user };
+  });
+}
+
 async function handleMessage(request: MessageRequest): Promise<MessageResponse> {
-  logger.debug("Received message", request);
+  logger.debug("Received message", request.action === "saveApiToken" ? { ...request, data: "[hidden]" } : request);
 
   try {
     switch (request.action) {
@@ -55,6 +93,7 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         // nothing writes back into storage after the wipe, then blank-slate the
         // extension's local state. Browser folders + Raindrop
         // collections are the user's data and are left untouched.
+        disconnectCount++;
         await logout();
         clearCachedUser();
         unregisterBookmarkListeners();
@@ -76,13 +115,7 @@ async function handleMessage(request: MessageRequest): Promise<MessageResponse> 
         return { success: true, data: { hasToken: !!token } };
 
       case "saveApiToken":
-        await saveApiToken(request.data as string);
-        return { success: true };
-
-      case "clearApiToken":
-        await clearApiToken();
-        clearCachedUser();
-        return { success: true };
+        return await checkAndSaveToken(request.data as string);
 
       // ==================== Settings ====================
       case "updateSettings":

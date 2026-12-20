@@ -7,22 +7,33 @@ const browser = vi.hoisted(() => ({
   runtime: {
     sendMessage: vi.fn<(message: MessageRequest) => Promise<MessageResponse>>(),
     getManifest: vi.fn(),
+    onMessage: { addListener: vi.fn() },
+    onInstalled: { addListener: vi.fn() },
+    onStartup: { addListener: vi.fn() },
   },
+  alarms: { get: vi.fn(), create: vi.fn(), clear: vi.fn(), clearAll: vi.fn(), onAlarm: { addListener: vi.fn() } },
   storage: {
-    local: { get: vi.fn<(key: string) => Promise<Record<string, unknown>>>() },
+    local: {
+      get: vi.fn<(key: string) => Promise<Record<string, unknown>>>(),
+      set: vi.fn<(items: Record<string, unknown>) => Promise<void>>(),
+      remove: vi.fn<(key: string) => Promise<void>>(),
+      clear: vi.fn<() => Promise<void>>(),
+    },
     onChanged: { addListener: vi.fn() },
   },
   bookmarks: {
-    onCreated: { addListener: vi.fn() },
-    onRemoved: { addListener: vi.fn() },
-    onChanged: { addListener: vi.fn() },
-    onMoved: { addListener: vi.fn() },
+    getTree: vi.fn(),
+    onCreated: { addListener: vi.fn(), removeListener: vi.fn() },
+    onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
+    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+    onMoved: { addListener: vi.fn(), removeListener: vi.fn() },
   },
 }));
 vi.mock("webextension-polyfill", () => ({ default: browser }));
 
 function element() {
   const listeners = new Map<string, () => unknown>();
+  const children = new Map<string, { textContent: string; classList: { add: () => void; remove: () => void } }>();
   return {
     checked: false,
     disabled: false,
@@ -33,13 +44,16 @@ function element() {
     classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() },
     addEventListener: (name: string, handler: () => unknown) => listeners.set(name, handler),
     fire: (name: string) => listeners.get(name)!(),
-    querySelector: () => ({ textContent: "", classList: { add: vi.fn(), remove: vi.fn() } }),
+    querySelector: (selector: string) => {
+      if (!children.has(selector)) children.set(selector, { textContent: "", classList: { add: vi.fn(), remove: vi.fn() } });
+      return children.get(selector)!;
+    },
     querySelectorAll: () => [],
     appendChild: vi.fn(),
   };
 }
 
-const mapping: FolderMapping = {
+export const mapping: FolderMapping = {
   id: "m1",
   firefoxFolderId: "folder",
   raindropCollectionId: 1,

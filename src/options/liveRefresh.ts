@@ -21,8 +21,8 @@ export interface OptionsReloadPlan {
 
 /**
  * Map a storage.onChanged `changes` object to the Options sections that must be
- * re-rendered. `bookmark_links` and `api_token` intentionally trigger nothing —
- * they are not surfaced in this UI. options.ts shows `sync_settings` straight from the event.
+ * re-rendered. `bookmark_links` intentionally triggers nothing — it is not
+ * surfaced in this UI. options.ts handles `sync_settings` and `api_token` itself.
  */
 export function storageChangeReloads(changes: Record<string, unknown>): OptionsReloadPlan {
   return {

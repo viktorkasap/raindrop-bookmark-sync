@@ -121,13 +121,9 @@ describe("Options Enable Sync state", () => {
         case "isAuthenticated":
           return { success: true, data: Boolean(savedToken) };
         case "saveApiToken":
-          savedToken = typeof message.data === "string" ? message.data : "";
-          return { success: true };
-        case "clearApiToken":
-          savedToken = "";
-          return { success: true };
-        case "getUser":
-          return savedToken === validToken ? respond(message) : { success: false, error: "Invalid token" };
+          if (message.data !== validToken) return { success: false, tokenCheck: "invalid" };
+          savedToken = validToken;
+          return respond({ action: "getUser" });
         default:
           return respond(message);
       }
@@ -355,11 +351,7 @@ describe("Options Enable Sync state", () => {
     );
     await openOptions();
     el("api-token").value = "invalid-test-token";
-    browser.runtime.sendMessage.mockImplementation(async (message) =>
-      message.action === "saveApiToken" || message.action === "clearApiToken"
-        ? { success: true }
-        : { success: false, error: "Invalid token" }
-    );
+    browser.runtime.sendMessage.mockResolvedValue({ success: false, tokenCheck: "invalid" });
     await el("save-token-btn").fire("click");
     expect(el("sync-interval").value).toBe("15");
   });

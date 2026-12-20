@@ -12,7 +12,7 @@ import {
   RaindropApiResponse,
 } from "../types/raindrop";
 import ky, { type Options, HTTPError } from "ky";
-import { getApiToken, clearApiToken } from "./storage";
+import { getApiToken, clearApiToken, withStorageLock } from "./storage";
 import { logger } from "../utils/logger";
 
 const API_BASE_URL = "https://api.raindrop.io/rest/v1";
@@ -78,15 +78,19 @@ const api = ky.create({
       // and retried 3× while logged out.
     ],
     afterResponse: [
-      async (_request, _options, response) => {
+      async (_request, options, response) => {
         // Clear the token on 401 as a side-effect; do NOT throw here.
         // Throwing a plain Error from afterResponse causes ky to retry the
         // request (generic errors bypass the statusCodes check). Instead we
         // let ky throw its own HTTPError (401 is not in statusCodes → no
         // retry), and handle the friendly message in the beforeError hook.
+        // The rejected token may be one that is not saved yet or has been replaced since: the saved one stays.
         if (response.status === 401) {
-          logger.warn("Token is invalid, clearing...");
-          await clearApiToken();
+          await withStorageLock(async () => {
+            if (options.context.token !== (await getApiToken())) return;
+            logger.warn("Token is invalid, clearing...");
+            await clearApiToken();
+          });
         }
       },
     ],
@@ -112,11 +116,16 @@ const api = ky.create({
   },
 });
 
-async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint: string, data?: unknown): Promise<T> {
+async function apiRequest<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  endpoint: string,
+  data?: unknown,
+  unsavedToken?: string
+): Promise<T> {
   // Fetch the token BEFORE calling ky: getAccessToken throws "Not authenticated"
   // when no token is stored, and doing it here (outside ky's retry loop) makes
   // that a fail-fast error instead of a 3×-retried one.
-  const token = await getAccessToken();
+  const token = unsavedToken ?? (await getAccessToken());
 
   // ky forbids a leading slash on the input when prefixUrl is set.
   const path = endpoint.replace(/^\//, "");
@@ -125,6 +134,7 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
   const options: Options = {
     method,
     signal: abort.signal,
+    context: { token },
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -148,7 +158,14 @@ async function apiRequest<T>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint
         }, RESPONSE_BODY_TIMEOUT);
       })
   );
-  const result = await Promise.race([request.json<T>(), bodyTimeout]).finally(() => clearTimeout(timer));
+  const result = await Promise.race([request.json<T>(), bodyTimeout])
+    .catch((error) => {
+      // Errors are logged whole, and these two fields hold the Authorization header.
+      delete error.request;
+      delete error.options;
+      throw error;
+    })
+    .finally(() => clearTimeout(timer));
   logger.debug(`API Response: ${method} ${endpoint}`, result);
   return result as T;
 }
@@ -333,8 +350,9 @@ export interface User {
   pro: boolean;
 }
 
-export async function getCurrentUser(): Promise<User> {
-  const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user");
+/** With `unsavedToken`, asks for the owner of that token instead of the saved one. */
+export async function getCurrentUser(unsavedToken?: string): Promise<User> {
+  const response = await apiRequest<{ result: boolean; user: User }>("GET", "/user", undefined, unsavedToken);
 
   if (!response.result || !response.user) {
     throw new Error("Failed to get current user");

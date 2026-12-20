@@ -1078,9 +1078,11 @@ export type { SyncStatus } from "../types/messages";
 
 // Cache username to avoid API call on every popup open
 let cachedUserName: string | undefined;
+let cachedUserClears = 0;
 
 export function clearCachedUser(): void {
   cachedUserName = undefined;
+  cachedUserClears++;
 }
 
 export async function getSyncStatus(): Promise<SyncStatus> {
@@ -1098,9 +1100,11 @@ export async function getSyncStatus(): Promise<SyncStatus> {
       userName = cachedUserName;
     } else {
       try {
+        const clearsBefore = cachedUserClears;
         const user = await getCurrentUser();
-        cachedUserName = user.fullName;
-        userName = cachedUserName;
+        userName = user.fullName;
+        // After a clear this name may belong to the previous account.
+        if (clearsBefore === cachedUserClears) cachedUserName = userName;
       } catch {
         // Token may be invalid
       }

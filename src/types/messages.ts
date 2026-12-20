@@ -9,6 +9,8 @@ export interface MessageResponse {
   success: boolean;
   data?: unknown;
   error?: string;
+  /** Why `saveApiToken` did not save: Raindrop rejected the token, or the check gave no answer about it. */
+  tokenCheck?: "invalid" | "unverified";
 }
 
 export interface SyncStatus {

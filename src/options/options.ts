@@ -1,7 +1,7 @@
 // Options Page Script
 
 import browser, { Bookmarks } from "webextension-polyfill";
-import { FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS, STORAGE_KEYS } from "../types/storage";
+import { ApiToken, FolderMapping, SyncSettings, SyncStats, SyncErrorEntry, DEFAULT_SYNC_SETTINGS, STORAGE_KEYS } from "../types/storage";
 import { readSettings } from "../background/storage";
 import type { InitialSyncResult } from "../background/syncManager";
 import { Collection } from "../types/raindrop";
@@ -38,6 +38,8 @@ const versionEl = document.getElementById("version")!;
 
 // State
 let isConnected = false;
+let tokenBeingChecked: string | undefined;
+let tokenVersion = 0;
 let savedSettings: SyncSettings | undefined;
 let settingsVersion = 0;
 let firefoxFolders: Bookmarks.BookmarkTreeNode[] = [];
@@ -49,10 +51,10 @@ async function initialize(): Promise<void> {
   const manifest = browser.runtime.getManifest();
   versionEl.textContent = manifest.version;
 
-  await checkConnection();
-  // Listen before reading settings so changes during slow picker loads aren't lost.
-  setupEventListeners();
+  // Listen before reading anything so changes during slow requests aren't lost.
   setupLiveRefresh();
+  await checkConnection();
+  setupEventListeners();
 
   await loadSettings();
   await loadStats();
@@ -119,6 +121,11 @@ function setupLiveRefresh(): void {
       settingsVersion++;
       showSavedSettings((settingsChange.newValue as SyncSettings | undefined) ?? DEFAULT_SYNC_SETTINGS);
     }
+    const tokenChange = changes[STORAGE_KEYS.API_TOKEN];
+    if (tokenChange) {
+      tokenVersion++;
+      void followTokenChange(tokenChange.newValue as ApiToken | undefined);
+    }
     scheduleStorageReload(storageChangeReloads(changes as Record<string, unknown>));
   });
 
@@ -128,17 +135,45 @@ function setupLiveRefresh(): void {
   browser.bookmarks.onMoved.addListener(scheduleFolderReload);
 }
 
+// The token also changes outside this page: a Disconnect in the popup, a rejected token, another options page.
+async function followTokenChange(saved: ApiToken | undefined): Promise<void> {
+  if (!saved) {
+    showDisconnectedState();
+    await loadMappings();
+    return;
+  }
+  // Save & Connect on this page shows its own result.
+  if (saved.testToken === tokenBeingChecked) return;
+
+  const version = tokenVersion;
+  const response = await sendMessage("getUser").catch(() => undefined);
+  if (version !== tokenVersion) return;
+  // Only a checked token is saved, so without the name this is still a connection.
+  const wasConnected = isConnected;
+  showConnectedState((response?.data as { fullName: string } | undefined)?.fullName);
+  if (!wasConnected) {
+    await loadMappings();
+    await loadFirefoxFolders();
+  }
+  await loadRaindropCollections();
+}
+
 // Check connection status by verifying the token works
 async function checkConnection(): Promise<void> {
+  // An answer about a token that has changed since then must not overwrite the newer state.
+  const versionBefore = tokenVersion;
   try {
     const authResponse = await sendMessage("isAuthenticated");
+    if (versionBefore !== tokenVersion) return;
 
     if (authResponse.success && authResponse.data) {
       // Token exists, verify it works by fetching user
       const userResponse = await sendMessage("getUser");
+      if (versionBefore !== tokenVersion) return;
 
       if (userResponse.success && userResponse.data) {
         const user = userResponse.data as { fullName: string };
+        apiTokenInput.value = "";
         showConnectedState(user.fullName);
         return;
       }
@@ -146,11 +181,13 @@ async function checkConnection(): Promise<void> {
     showDisconnectedState();
   } catch (error) {
     console.error("Failed to check connection:", error);
+    if (versionBefore !== tokenVersion) return;
     showDisconnectedState();
   }
 }
 
 function showConnectedState(userName?: string): void {
+  const wasConnected = isConnected;
   isConnected = true;
 
   const statusIndicator = connectionStatus.querySelector(".status-indicator")!;
@@ -161,10 +198,11 @@ function showConnectedState(userName?: string): void {
   statusText.textContent = userName ? `Connected as ${userName}` : "Connected";
 
   apiTokenInput.placeholder = "Token saved (enter new to replace)";
-  apiTokenInput.value = "";
   saveTokenBtn.textContent = "Update Token";
   disconnectBtn.classList.remove("hidden");
-  renderMappings(); // re-render so Remove buttons reflect the new mode (also re-gates)
+  // Re-render so Remove buttons reflect the new mode. This also re-gates the buttons,
+  // so it must not run for a new name alone: an action may be running.
+  if (!wasConnected) renderMappings();
 }
 
 // Gate controls by BOTH a working connection and having something to sync.
@@ -408,12 +446,19 @@ async function loadFirefoxFolders(): Promise<void> {
   }
 }
 
+let collectionLoads = 0;
+let shownCollectionLoad = 0;
+
 // Load Raindrop collections
 async function loadRaindropCollections(): Promise<void> {
+  const load = ++collectionLoads;
   try {
     const response = await sendMessage("getCollections");
+    // A slower answer to an earlier load may list the collections of the previous account.
+    if (load < shownCollectionLoad) return;
 
     if (response.success && response.data) {
+      shownCollectionLoad = load;
       raindropCollections = response.data as Collection[];
 
       raindropCollectionSelect.innerHTML = '<option value="">Select a collection...</option>';
@@ -651,37 +696,35 @@ function setupEventListeners(): void {
 
     saveTokenBtn.disabled = true;
     saveTokenBtn.textContent = "Verifying...";
+    tokenBeingChecked = token;
 
     try {
-      // Save the token
-      const saveResponse = await sendMessage("saveApiToken", token);
-      if (!saveResponse.success) {
-        throw new Error(saveResponse.error || "Failed to save token");
-      }
+      const response = await sendMessage("saveApiToken", token).catch((): MessageResponse => ({
+        success: false,
+        tokenCheck: "unverified",
+      }));
+      if (response.tokenCheck === "invalid") throw new Error("Invalid token. Please check your Test Token and try again.");
+      if (response.tokenCheck === "unverified") throw new Error("Could not verify the token. Please try again.");
+      if (!response.success) throw new Error(response.error || "Failed to save token");
 
-      // Verify it works by fetching user info
-      const userResponse = await sendMessage("getUser");
-      if (!userResponse.success) {
-        // Token is invalid, clear it
-        await sendMessage("clearApiToken");
-        throw new Error("Invalid token. Please check your Test Token and try again.");
-      }
-
-      const user = userResponse.data as { fullName: string };
+      const user = response.data as { fullName: string };
+      apiTokenInput.value = "";
       showConnectedState(user.fullName);
 
       // Load data now that we're connected
       await loadSettings();
       await loadFirefoxFolders();
       await loadRaindropCollections();
+      // The rejection of the old token can be reported this late.
+      if (!isConnected) await checkConnection();
       await loadMappings();
 
       showToast(`Connected as ${user.fullName}`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Failed to connect";
       showToast(msg, true);
-      showDisconnectedState();
     } finally {
+      tokenBeingChecked = undefined;
       saveTokenBtn.disabled = false;
       if (isConnected) {
         saveTokenBtn.textContent = "Update Token";
