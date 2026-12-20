@@ -288,7 +288,8 @@ export async function clearLinksAndSentCreations(): Promise<void> {
   return storageLock.run(() => _saveBookmarkLinks([], []));
 }
 
-async function readBookmarkLinks(): Promise<BookmarkLink[]> {
+/** Unlike getBookmarkLinks, throws when the read fails: an empty list would mean that nothing is linked. */
+export async function readBookmarkLinks(): Promise<BookmarkLink[]> {
   const result = await browser.storage.local.get(STORAGE_KEYS.BOOKMARK_LINKS);
   return (result[STORAGE_KEYS.BOOKMARK_LINKS] as BookmarkLink[]) || [];
 }
@@ -302,9 +303,10 @@ export async function getBookmarkLinks(): Promise<BookmarkLink[]> {
   }
 }
 
+/** Throws when the links cannot be read or saved. */
 export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
   return storageLock.run(async () => {
-    const links = await getBookmarkLinks();
+    const links = await readBookmarkLinks();
 
     // Check if link already exists to avoid duplicates
     // Each Firefox ID and each Raindrop ID should have at most one link
@@ -336,17 +338,19 @@ export async function updateBookmarkLink(linkId: string, updates: Partial<Bookma
   });
 }
 
+/** Throws when the links cannot be read or saved. */
 export async function removeBookmarkLink(linkId: string): Promise<void> {
   return storageLock.run(async () => {
-    const links = await getBookmarkLinks();
+    const links = await readBookmarkLinks();
     const filtered = links.filter((l) => l.id !== linkId);
     await _saveBookmarkLinks(filtered);
   });
 }
 
+/** Throws when the links cannot be read or saved. */
 export async function removeBookmarkLinksForMapping(mappingId: string): Promise<void> {
   return storageLock.run(async () => {
-    const links = await getBookmarkLinks();
+    const links = await readBookmarkLinks();
     const filtered = links.filter((l) => l.mappingId !== mappingId);
     if (filtered.length !== links.length) {
       await _saveBookmarkLinks(filtered);

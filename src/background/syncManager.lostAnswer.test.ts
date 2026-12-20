@@ -696,6 +696,46 @@ describe("move without an answer", () => {
   });
 });
 
+describe("a creation settled while the links cannot be read", () => {
+  it("keeps the other links when linking the bookmark cannot read them", async () => {
+    linkedBookmark();
+    bookmarks.push({ id: "bm-2", parentId: "folder-m1", url: URL_B, title: "N" });
+    await syncWithoutAnswer();
+    bookmark().title = "C";
+    // The first read looks for the links, the second one is part of linking the bookmark.
+    let reads = 0;
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => ++reads === 2);
+    await sync();
+    await sync();
+    await expectSettled([42, URL_A, "C"], [42, URL_B, "N"]);
+  });
+
+  it("gives its raindrop to no other bookmark with the same URL", async () => {
+    newBookmark();
+    await syncWithoutAnswer();
+    bookmarks.push({ id: "bm-2", parentId: "folder-m1", url: URL_A, title: "Copy" });
+    let reads = 0;
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => ++reads === 1);
+    await sync();
+    await sync();
+    await expectSettled([42, URL_A, "A"], [42, URL_A, "Copy"]);
+  });
+
+  it("keeps the next title when a linked bookmark has the same URL", async () => {
+    linkedBookmark();
+    bookmarks.push({ id: "bm-2", parentId: "folder-m1", url: URL_A, title: "A" });
+    await syncWithoutAnswer();
+    bookmarks[1].title = "C";
+    raindrops.reverse();
+    let reads = 0;
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => ++reads === 1);
+    await sync();
+    raindrops.reverse();
+    await sync();
+    await expectSettled([42, URL_A, "A"], [42, URL_A, "C"]);
+  });
+});
+
 describe("several creations without an answer", () => {
   it("gives a raindrop changed in Raindrop to no other bookmark with the same URL", async () => {
     newBookmark();

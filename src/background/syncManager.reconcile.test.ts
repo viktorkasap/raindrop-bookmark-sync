@@ -496,6 +496,72 @@ describe("reconcileAllMappings — deletion-safety guards", () => {
   });
 });
 
+describe("reconcileAllMappings — links that cannot be read", () => {
+  it("changes nothing and reports the error when the links cannot be read", async () => {
+    // The bookmark was deleted in the browser: without its link the raindrop would look new.
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([raindrop({ _id: 7, link: "https://example.com/", title: "Example" })]);
+    browserMock.bookmarks.getChildren.mockResolvedValue([]);
+    const read = browserMock.storage.local.get.getMockImplementation()!;
+    browserMock.storage.local.get.mockImplementation(async (key: string) => {
+      if (key === STORAGE_KEYS.BOOKMARK_LINKS) throw new Error("The storage could not be read");
+      return read(key);
+    });
+
+    await expect(reconcileAllMappings()).rejects.toThrow("The storage could not be read");
+
+    expect(browserMock.bookmarks.create).not.toHaveBeenCalled();
+    expect(api.createRaindrops).not.toHaveBeenCalled();
+    expect(api.deleteRaindrop).not.toHaveBeenCalled();
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual([link]);
+    expect(store[STORAGE_KEYS.SYNC_ERRORS]).toEqual([{ type: "connection", message: "Sync failed: Error: The storage could not be read" }]);
+  });
+
+  it.each([
+    ["before the linked bookmarks are compared", 1],
+    ["before the unlinked ones are matched", 2],
+  ])("stops the pass when only the read %s fails", async (_case, failing) => {
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([raindrop({ _id: 7, link: "https://example.com/", title: "Example" })]);
+    browserMock.bookmarks.getChildren.mockResolvedValue([browserBookmark]);
+    let reads = 0;
+    const read = browserMock.storage.local.get.getMockImplementation()!;
+    browserMock.storage.local.get.mockImplementation(async (key: string) => {
+      if (key === STORAGE_KEYS.BOOKMARK_LINKS && ++reads === failing) throw new Error("The storage could not be read");
+      return read(key);
+    });
+
+    await expect(reconcileAllMappings()).rejects.toThrow("The storage could not be read");
+
+    expect(browserMock.bookmarks.create).not.toHaveBeenCalled();
+    expect(browserMock.bookmarks.update).not.toHaveBeenCalled();
+    expect(api.createRaindrops).not.toHaveBeenCalled();
+    expect(api.updateRaindrop).not.toHaveBeenCalled();
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual([link]);
+  });
+
+  it("creates no copy when the links cannot be read while a bookmark is adopted", async () => {
+    store[STORAGE_KEYS.BOOKMARK_LINKS] = [];
+    api.getAllCollections.mockResolvedValue([collection({ _id: 42 })]);
+    api.getAllRaindropsInCollection.mockResolvedValue([raindrop({ _id: 7, link: "https://example.com/", title: "Example" })]);
+    browserMock.bookmarks.getChildren.mockResolvedValue([browserBookmark]);
+    // The pass reads the links twice before it adopts the bookmark.
+    let reads = 0;
+    const read = browserMock.storage.local.get.getMockImplementation()!;
+    browserMock.storage.local.get.mockImplementation(async (key: string) => {
+      if (key === STORAGE_KEYS.BOOKMARK_LINKS && ++reads === 3) throw new Error("The storage could not be read");
+      return read(key);
+    });
+
+    const result = await reconcileAllMappings();
+
+    expect(result.errors).toEqual(['Failed to adopt "Example": Error: The storage could not be read']);
+    expect(browserMock.bookmarks.create).not.toHaveBeenCalled();
+    expect(api.createRaindrops).not.toHaveBeenCalled();
+    expect(api.createRaindrop).not.toHaveBeenCalled();
+  });
+});
+
 // ---- Step 11: idempotency + lock ----
 
 describe("reconcileAllMappings — idempotency and lock", () => {

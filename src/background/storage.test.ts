@@ -26,7 +26,16 @@ const { store, browserMock } = vi.hoisted(() => {
 
 vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 
-import { resetLocalState, disableAutoSyncIfNoMappings, getSyncErrors, setSyncErrors, addBookmarkLink, getBookmarkLinks } from "./storage";
+import {
+  resetLocalState,
+  disableAutoSyncIfNoMappings,
+  getSyncErrors,
+  setSyncErrors,
+  addBookmarkLink,
+  getBookmarkLinks,
+  removeBookmarkLink,
+  removeBookmarkLinksForMapping,
+} from "./storage";
 
 beforeEach(() => {
   for (const k of Object.keys(store)) delete store[k];
@@ -132,5 +141,32 @@ describe("storage lock serialization", () => {
 
     const ids = (await getBookmarkLinks()).map((l) => l.id).sort();
     expect(ids).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("removing links while the links cannot be read", () => {
+  const link = (id: string, mappingId: string): BookmarkLink => ({
+    id,
+    firefoxId: `f${id}`,
+    raindropId: id.length,
+    url: `https://example.com/${id}`,
+    title: id,
+    lastModified: 0,
+    contentHash: "h",
+    syncStatus: "synced",
+    mappingId,
+  });
+
+  it.each([
+    ["one link", () => removeBookmarkLink("a")],
+    ["the links of a mapping", () => removeBookmarkLinksForMapping("m1")],
+  ])("removing %s throws and keeps every link", async (_, remove) => {
+    const links = [link("a", "m1"), link("bb", "m2")];
+    store[STORAGE_KEYS.BOOKMARK_LINKS] = links;
+    browserMock.storage.local.get.mockRejectedValueOnce(new Error("The storage could not be read"));
+
+    await expect(remove()).rejects.toThrow("The storage could not be read");
+
+    expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toEqual(links);
   });
 });

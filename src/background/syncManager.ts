@@ -16,6 +16,7 @@ import {
   updateBookmarkLink,
   removeBookmarkLink,
   getSentCreations,
+  readBookmarkLinks,
   addSentCreations,
   removeSentCreations,
   updateSyncStats,
@@ -422,7 +423,21 @@ async function settleSentCreations(
   const creations = await getSentCreations();
   if (creations.length === 0) return { linked: 0, waiting, waitingRaindrops };
 
-  const links = await getBookmarkLinks();
+  let links: BookmarkLink[];
+  try {
+    links = await readBookmarkLinks();
+  } catch (error) {
+    // Unknown which raindrops are linked: every creation waits for a later pass,
+    // and no other bookmark may take a raindrop that may be its own.
+    for (const sent of creations) {
+      waiting.set(sent.firefoxId, sent.url);
+      for (const r of raindropsByMapping.get(sent.mappingId) ?? []) {
+        if (normalizeUrl(r.link) === normalizeUrl(sent.url)) waitingRaindrops.add(r._id);
+      }
+    }
+    recordError("sync", `Failed to read the links to settle the sent bookmarks: ${error}`);
+    return { linked: 0, waiting, waitingRaindrops };
+  }
   const linkedFirefoxIds = new Set(links.map((l) => l.firefoxId));
   const linkedRaindropIds = new Set(links.map((l) => l.raindropId));
   const key = (mappingId: string, url: string) => `${mappingId} ${normalizeUrl(url)}`;
@@ -609,7 +624,7 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
     result.adopted += sentCreations.linked;
 
     // ---- Phase 1: linked bookmarks (baseline exists) — three-way per link ----
-    const allLinks = await getBookmarkLinks();
+    const allLinks = await readBookmarkLinks();
     for (const storedLink of allLinks) {
       let link = storedLink;
       if (!mappingById.has(link.mappingId) || unavailable.has(link.mappingId)) continue;
@@ -766,7 +781,7 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
     }
 
     // ---- Phases 2+3: no baseline → union/merge, never delete ----
-    const linksAfter = await getBookmarkLinks();
+    const linksAfter = await readBookmarkLinks();
     const linkedFirefoxIds = new Set(linksAfter.map((l) => l.firefoxId));
     const linkedRaindropIds = new Set(linksAfter.map((l) => l.raindropId));
     const linkedUrls = new Set(linksAfter.map((l) => normalizeUrl(l.url)));
@@ -819,7 +834,10 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
             linkedUrls.add(normalized);
             result.adopted++;
           } catch (error) {
-            // One bad adoption must not abort the rest of the pass.
+            // One bad adoption must not abort the rest of the pass. Its raindrop stays
+            // for the next pass: phase 3 would otherwise create a copy of the bookmark.
+            unlinkedDropByUrl.delete(normalized);
+            linkedUrls.add(normalized);
             recordError("sync", `Failed to adopt "${node.title}": ${error}`);
           }
         } else {
