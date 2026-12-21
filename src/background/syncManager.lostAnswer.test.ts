@@ -1,7 +1,7 @@
 // A write that Raindrop may have carried out although its answer never arrived.
 // Boundary mocks: webextension-polyfill + global fetch + time; the rest is real.
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import type { BookmarkLink, FolderMapping } from "../types/storage";
 import { STORAGE_KEYS, DEFAULT_SYNC_SETTINGS } from "../types/storage";
 import { computeBookmarkHash } from "../utils/hash";
@@ -28,6 +28,7 @@ const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
 
 const TRASH = -99;
+const RECONCILE_LOCK = "reconcile_lock";
 const URL_A = "https://example.com/a";
 const URL_B = "https://example.com/b";
 
@@ -736,6 +737,123 @@ describe("a creation settled while the links cannot be read", () => {
   });
 });
 
+describe("a link that could not be saved", () => {
+  // Reads of the links in a pass without sent creations: the linked bookmarks,
+  // the unlinked ones, then the one inside linking the pair.
+  const failLinking = () => {
+    let reads = 0;
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => ++reads === 3);
+  };
+  const restoreReading = () =>
+    browserMock.storage.local.get.mockImplementation(async (keys: string | string[]) =>
+      structuredClone(Object.fromEntries([keys].flat().flatMap((key) => (key in store ? [[key, store[key]]] : []))))
+    );
+
+  it("gives its raindrop to no waiting creation with the same URL", async () => {
+    bookmarks = [
+      { id: "bm-1", parentId: "folder-m1", url: URL_A, title: "A" },
+      { id: "bm-2", parentId: "folder-m1", url: URL_A, title: "B" },
+    ];
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    const sent = (title: string) => ({ url: URL_A, title, contentHash: computeBookmarkHash(URL_A, title), mappingId: "m1" });
+    store[STORAGE_KEYS.SENT_CREATIONS] = [
+      { ...sent("B"), firefoxId: "bm-2" },
+      { ...sent("A"), firefoxId: "bm-1", raindropId: 7 },
+    ];
+    await sync();
+    await expectSettled([42, URL_A, "A"], [42, URL_A, "B"]);
+  });
+
+  it("keeps no pair of a removed mapping", async () => {
+    bookmarks = [{ id: "bm-1", parentId: "folder-m1", url: URL_A, title: "A" }];
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    store[STORAGE_KEYS.SENT_CREATIONS] = [
+      { url: URL_A, title: "A", contentHash: computeBookmarkHash(URL_A, "A"), mappingId: "m-removed", firefoxId: "bm-1", raindropId: 7 },
+    ];
+    await sync();
+    bookmarks[0].title = "C";
+    await sync();
+    await expectSettled([42, URL_A, "C"]);
+  });
+
+  it("keeps nothing when Disconnect clears the storage while the link is saved", async () => {
+    bookmarks = [{ id: "bm-1", parentId: "folder-m1", url: URL_A, title: "B" }];
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    let reads = 0;
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => {
+      if (++reads !== 3) return false;
+      for (const key of Object.keys(store)) delete store[key];
+      return true;
+    });
+    await expect(sync()).rejects.toThrow("stopped");
+    expect(store).toEqual({});
+  });
+
+  describe.each([
+    [
+      "adopted",
+      () => {
+        bookmarks = [{ id: "bm-1", parentId: "folder-m1", url: URL_A, title: "B" }];
+        raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+      },
+    ],
+    ["created from a raindrop", () => (raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }])],
+  ])("for a bookmark %s", (_case, setUp) => {
+    beforeEach(async () => {
+      setUp();
+      failLinking();
+      const result = await sync();
+      expect(result.errors).toHaveLength(1);
+      restoreReading();
+      expect(inBrowser()).toEqual([[42, URL_A, "A"]]);
+    });
+
+    it("keeps the next title", async () => {
+      bookmarks[0].title = "C";
+      await sync();
+      await expectSettled([42, URL_A, "C"]);
+    });
+
+    it("deletes the raindrop when the bookmark was deleted", async () => {
+      bookmarks = [];
+      await sync();
+      await expectSettled();
+    });
+
+    it("deletes the bookmark when the raindrop was deleted", async () => {
+      raindrops[0].collection = { $id: TRASH };
+      await sync();
+      await expectSettled();
+    });
+
+    it("keeps the next title in Raindrop", async () => {
+      raindrops[0].title = "D";
+      await sync();
+      await expectSettled([42, URL_A, "D"]);
+    });
+
+    it("gets no copy of a raindrop moved to another folder while its own folder cannot be read", async () => {
+      raindrops[0].collection = { $id: 43 };
+      raindrops[0].link = URL_B;
+      unreadableFolder = "folder-m1";
+      await sync();
+      unreadableFolder = null;
+      await sync();
+      await expectSettled([43, URL_B, "A"]);
+    });
+
+    it("gets no copy of a raindrop with a new URL while the links still cannot be read", async () => {
+      raindrops[0].link = URL_B;
+      let reads = 0;
+      failReading(STORAGE_KEYS.BOOKMARK_LINKS, () => ++reads === 1);
+      await sync();
+      restoreReading();
+      await sync();
+      await expectSettled([42, URL_B, "A"]);
+    });
+  });
+});
+
 describe("several creations without an answer", () => {
   it("gives a raindrop changed in Raindrop to no other bookmark with the same URL", async () => {
     newBookmark();
@@ -979,5 +1097,174 @@ describe("a mapping removed", () => {
     const { removeFolderMapping } = await import("./storage");
     await expect(removeFolderMapping("m1")).rejects.toThrow("The storage could not be read");
     expect(store).toEqual(before);
+  });
+});
+
+describe("Disconnect while a pass records its outcome", () => {
+  /**
+   * Disconnect starts right after the first read of `key` once `armed` says so,
+   * and the read answers once it is done, or once it waits for the storage lock.
+   */
+  function disconnectAfterReading(key: string, armed: () => boolean = () => true): () => Promise<void> {
+    let disconnecting = Promise.resolve();
+    let done = false;
+    const read = browserMock.storage.local.get.getMockImplementation()!;
+    browserMock.storage.local.get.mockImplementation(async (keys: string | string[]) => {
+      const result = await read(keys);
+      if (!done && [keys].flat().includes(key) && armed()) {
+        done = true;
+        const { resetLocalState } = await import("./storage");
+        let reset = false;
+        disconnecting = resetLocalState().then(() => void (reset = true));
+        for (let tick = 0; tick < 50 && !reset; tick++) await null;
+      }
+      return result;
+    });
+    return () => disconnecting;
+  }
+
+  async function syncAndDisconnect(disconnected: () => Promise<void>): Promise<void> {
+    await sync().catch(() => {});
+    await disconnected();
+    expect(store).toEqual({});
+  }
+
+  it("leaves no time of the last sync", async () => {
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    await syncAndDisconnect(disconnectAfterReading(STORAGE_KEYS.FOLDER_MAPPINGS, () => browserMock.bookmarks.create.mock.calls.length > 0));
+  });
+
+  it("leaves no result of a pass", async () => {
+    await syncAndDisconnect(disconnectAfterReading(STORAGE_KEYS.SYNC_STATS));
+  });
+
+  it("leaves no result of a failed pass", async () => {
+    failReading(STORAGE_KEYS.BOOKMARK_LINKS);
+    await syncAndDisconnect(disconnectAfterReading(STORAGE_KEYS.SYNC_STATS));
+  });
+
+  it("leaves no result of a pass without mappings", async () => {
+    store[STORAGE_KEYS.FOLDER_MAPPINGS] = [];
+    await syncAndDisconnect(disconnectAfterReading(STORAGE_KEYS.FOLDER_MAPPINGS));
+  });
+
+  /** Disconnect runs to its end right after the first call of `write` for which `isWrite` holds answers. */
+  function disconnectAfter(write: Mock<(...args: any[]) => any>, isWrite: (...args: any[]) => boolean = () => true): () => Promise<void> {
+    let disconnecting = Promise.resolve();
+    let done = false;
+    const carryOut = write.getMockImplementation()!;
+    write.mockImplementation(async (...args: unknown[]) => {
+      const answer = await carryOut(...args);
+      if (!done && isWrite(...args)) {
+        done = true;
+        const { resetLocalState } = await import("./storage");
+        disconnecting = resetLocalState();
+        await disconnecting;
+      }
+      return answer;
+    });
+    return () => disconnecting;
+  }
+
+  it("leaves no link of a bookmark created from a raindrop", async () => {
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    await syncAndDisconnect(disconnectAfter(browserMock.bookmarks.create));
+  });
+
+  it("leaves no list of links after a deletion in Raindrop", async () => {
+    linkedBookmark();
+    bookmarks = [];
+    await syncAndDisconnect(disconnectAfter(fetchMock, (request: Request) => request.method === "DELETE"));
+  });
+
+  it("leaves no list of links after a deletion in the browser", async () => {
+    linkedBookmark();
+    raindrops[0].collection = { $id: TRASH };
+    await syncAndDisconnect(disconnectAfter(browserMock.bookmarks.remove));
+  });
+
+  it("leaves no link of a bookmark sent to Raindrop", async () => {
+    newBookmark();
+    await syncAndDisconnect(disconnectAfter(fetchMock, (request: Request) => request.method === "POST"));
+  });
+});
+
+describe("a lock that cannot be read before a pass records its outcome", () => {
+  it("fails the pass", async () => {
+    store[STORAGE_KEYS.FOLDER_MAPPINGS] = [mapping("m1", 42)];
+    let mappingsSaved = false;
+    const save = browserMock.storage.local.set.getMockImplementation()!;
+    browserMock.storage.local.set.mockImplementation(async (items: Record<string, unknown>) => {
+      if (STORAGE_KEYS.FOLDER_MAPPINGS in items) mappingsSaved = true;
+      return save(items);
+    });
+    let failed = false;
+    failReading(RECONCILE_LOCK, () => mappingsSaved && !failed && (failed = true));
+    await expect(sync()).rejects.toThrow("could not be read");
+    expect(store[STORAGE_KEYS.SYNC_STATS]).toMatchObject({ lastSyncStatus: "failed" });
+  });
+});
+
+describe("a pass that loses its lock while it writes to the browser", () => {
+  /** Another pass takes the lock while `write` runs; it ends before the next sync. */
+  function anotherPassDuring(write: Mock<(...args: any[]) => any>): void {
+    const carryOut = write.getMockImplementation()!;
+    write.mockImplementationOnce(async (...args: unknown[]) => {
+      store[RECONCILE_LOCK] = { id: "another-pass", timestamp: Date.now() };
+      return carryOut(...args);
+    });
+  }
+
+  async function syncAfterAnotherPass() {
+    await sync().catch(() => {});
+    delete store[RECONCILE_LOCK];
+  }
+
+  it("brings back a deleted bookmark only once", async () => {
+    linkedBookmark();
+    bookmarks = [];
+    raindrops[0].title = "B";
+    anotherPassDuring(browserMock.bookmarks.create);
+    await syncAfterAnotherPass();
+    await sync();
+    await expectSettled([42, URL_A, "B"]);
+  });
+
+  it("keeps the next edit of a bookmark created from a raindrop", async () => {
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    anotherPassDuring(browserMock.bookmarks.create);
+    await syncAfterAnotherPass();
+    bookmarks[0].title = "C";
+    await sync();
+    await expectSettled([42, URL_A, "C"]);
+  });
+
+  it("deletes a bookmark created from a raindrop on both sides", async () => {
+    raindrops = [{ _id: 7, link: URL_A, title: "A", collection: { $id: 42 } }];
+    anotherPassDuring(browserMock.bookmarks.create);
+    await syncAfterAnotherPass();
+    bookmarks = [];
+    await sync();
+    await expectSettled();
+  });
+
+  it("keeps the next edit of an adopted bookmark", async () => {
+    newBookmark();
+    raindrops = [{ _id: 7, link: URL_A, title: "B", collection: { $id: 42 } }];
+    anotherPassDuring(browserMock.bookmarks.update);
+    await syncAfterAnotherPass();
+    bookmark().title = "C";
+    await sync();
+    await expectSettled([42, URL_A, "C"]);
+  });
+
+  it("keeps the next edit in the browser", async () => {
+    linkedBookmark();
+    raindrops[0].title = "B";
+    anotherPassDuring(browserMock.bookmarks.update);
+    await syncAfterAnotherPass();
+    bookmark().title = "C";
+    await sync();
+    await expectSettled([42, URL_A, "C"]);
   });
 });

@@ -36,6 +36,8 @@ export interface SentVersion {
 /** The sent version of a bookmark that has no link yet: its raindrop was being created. */
 export interface SentCreation extends SentVersion {
   firefoxId: string;
+  /** Known when the raindrop exists and only its link could not be saved. */
+  raindropId?: number;
 }
 
 export interface BookmarkLink {

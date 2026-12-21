@@ -151,7 +151,8 @@ export async function saveFolderMappings(mappings: FolderMapping[]): Promise<voi
   }
 }
 
-async function readFolderMappings(): Promise<FolderMapping[]> {
+/** Unlike getFolderMappings, throws when the read fails. */
+export async function readFolderMappings(): Promise<FolderMapping[]> {
   const result = await browser.storage.local.get(STORAGE_KEYS.FOLDER_MAPPINGS);
   return (result[STORAGE_KEYS.FOLDER_MAPPINGS] as FolderMapping[]) || [];
 }
@@ -283,9 +284,20 @@ async function _saveBookmarkLinks(links: BookmarkLink[], creations?: SentCreatio
   }
 }
 
+/**
+ * Run first under the lock by the writers below, so that Disconnect, which
+ * clears the storage under the same lock, cannot come between it and the write.
+ */
+export type WriteCheck = () => Promise<void>;
+
+const noCheck: WriteCheck = async () => {};
+
 /** Forgets every baseline: the links with their sent versions and the sent creations. */
-export async function clearLinksAndSentCreations(): Promise<void> {
-  return storageLock.run(() => _saveBookmarkLinks([], []));
+export async function clearLinksAndSentCreations(check: WriteCheck = noCheck): Promise<void> {
+  return storageLock.run(async () => {
+    await check();
+    await _saveBookmarkLinks([], []);
+  });
 }
 
 /** Unlike getBookmarkLinks, throws when the read fails: an empty list would mean that nothing is linked. */
@@ -304,8 +316,9 @@ export async function getBookmarkLinks(): Promise<BookmarkLink[]> {
 }
 
 /** Throws when the links cannot be read or saved. */
-export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
+export async function addBookmarkLink(link: BookmarkLink, check: WriteCheck = noCheck): Promise<void> {
   return storageLock.run(async () => {
+    await check();
     const links = await readBookmarkLinks();
 
     // Check if link already exists to avoid duplicates
@@ -324,7 +337,10 @@ export async function addBookmarkLink(link: BookmarkLink): Promise<void> {
   });
 }
 
-/** Returns null when the link is gone; throws when the links cannot be read or saved. */
+/**
+ * Returns null when the link is gone; throws when the links cannot be read or saved.
+ * Needs no check: after Disconnect the link is gone, so nothing is written.
+ */
 export async function updateBookmarkLink(linkId: string, updates: Partial<BookmarkLink>): Promise<BookmarkLink | null> {
   return storageLock.run(async () => {
     const links = await readBookmarkLinks();
@@ -339,8 +355,9 @@ export async function updateBookmarkLink(linkId: string, updates: Partial<Bookma
 }
 
 /** Throws when the links cannot be read or saved. */
-export async function removeBookmarkLink(linkId: string): Promise<void> {
+export async function removeBookmarkLink(linkId: string, check: WriteCheck = noCheck): Promise<void> {
   return storageLock.run(async () => {
+    await check();
     const links = await readBookmarkLinks();
     const filtered = links.filter((l) => l.id !== linkId);
     await _saveBookmarkLinks(filtered);
@@ -392,16 +409,18 @@ export async function getSentCreations(): Promise<SentCreation[]> {
   return (result[STORAGE_KEYS.SENT_CREATIONS] as SentCreation[]) || [];
 }
 
-export async function addSentCreations(creations: SentCreation[]): Promise<void> {
+export async function addSentCreations(creations: SentCreation[], check: WriteCheck = noCheck): Promise<void> {
   return storageLock.run(async () => {
+    await check();
     const resent = new Set(creations.map((c) => c.firefoxId));
     const kept = (await getSentCreations()).filter((c) => !resent.has(c.firefoxId));
     await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: [...kept, ...creations] });
   });
 }
 
-export async function removeSentCreations(firefoxIds: Set<string>): Promise<void> {
+export async function removeSentCreations(firefoxIds: Set<string>, check: WriteCheck = noCheck): Promise<void> {
   return storageLock.run(async () => {
+    await check();
     const saved = await getSentCreations();
     const kept = saved.filter((c) => !firefoxIds.has(c.firefoxId));
     if (kept.length !== saved.length) await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: kept });
