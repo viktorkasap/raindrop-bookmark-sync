@@ -7,6 +7,7 @@ import {
   SyncSettings,
   FolderMapping,
   BookmarkLink,
+  SentCreation,
   SyncStats,
   SyncErrorEntry,
   STORAGE_KEYS,
@@ -354,6 +355,45 @@ export async function findBookmarkLinkByUrl(url: string): Promise<BookmarkLink |
 export async function getBookmarkLinksForMapping(mappingId: string): Promise<BookmarkLink[]> {
   const links = await getBookmarkLinks();
   return links.filter((l) => l.mappingId === mappingId);
+}
+
+// ==================== Sent Creations ====================
+
+async function readSentCreations(): Promise<SentCreation[]> {
+  const result = await browser.storage.local.get(STORAGE_KEYS.SENT_CREATIONS);
+  return (result[STORAGE_KEYS.SENT_CREATIONS] as SentCreation[]) || [];
+}
+
+/** A failed read gives an empty list: sync then handles these bookmarks as ones that were never sent. */
+export async function getSentCreations(): Promise<SentCreation[]> {
+  try {
+    return await readSentCreations();
+  } catch (error) {
+    logger.error("Failed to get sent creations", error);
+    return [];
+  }
+}
+
+/** Throws when the creations cannot be saved, so that the caller does not send them. */
+export async function addSentCreations(creations: SentCreation[]): Promise<void> {
+  return storageLock.run(async () => {
+    const resent = new Set(creations.map((c) => c.firefoxId));
+    const kept = (await readSentCreations()).filter((c) => !resent.has(c.firefoxId));
+    await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: [...kept, ...creations] });
+  });
+}
+
+export async function removeSentCreations(firefoxIds: string[]): Promise<void> {
+  return storageLock.run(async () => {
+    const removed = new Set(firefoxIds);
+    const saved = await readSentCreations();
+    const kept = saved.filter((c) => !removed.has(c.firefoxId));
+    if (kept.length !== saved.length) await browser.storage.local.set({ [STORAGE_KEYS.SENT_CREATIONS]: kept });
+  });
+}
+
+export async function clearSentCreations(): Promise<void> {
+  return storageLock.run(() => browser.storage.local.remove(STORAGE_KEYS.SENT_CREATIONS));
 }
 
 // ==================== Sync Stats ====================
