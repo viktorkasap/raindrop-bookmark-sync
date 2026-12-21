@@ -53,6 +53,7 @@ let raindrops: FakeRaindrop[];
 let nextId: number;
 let writes: string[]; // writes that reached Raindrop
 let loss: { how: Loss; carriedOut: boolean; answered: number } | null; // applies to creates and updates after the answered ones
+let refusal: number | null; // status of the answer to every create and update
 let unreadableCollection: number | null;
 let unreadableFolder: string | null;
 
@@ -96,6 +97,7 @@ async function raindropServer(request: Request): Promise<Response> {
     raindrops.find((r) => path === `/raindrop/${r._id}`)!.collection = { $id: TRASH };
     return json({ result: true });
   }
+  if (refusal) return json({ result: false }, refusal);
   const body = await request.json();
   if (!loss || writes.length <= loss.answered) return carryOut(method, path, body);
   if (loss.carriedOut) carryOut(method, path, body);
@@ -218,6 +220,7 @@ beforeEach(() => {
   nextId = 100;
   writes = [];
   loss = null;
+  refusal = null;
   unreadableCollection = null;
   unreadableFolder = null;
 
@@ -633,4 +636,16 @@ it("still sends the edits that a pass has found when their mapping is removed du
   const result = await sync();
   expect(result.errors).toEqual([]);
   expectBothSides([42, URL_A, "edited"], [42, URL_B, "edited"]);
+});
+
+// The answer came, so a raindrop with the same URL found later is someone else's.
+it("forgets a creation that Raindrop refused", async () => {
+  newBookmark();
+  refusal = 400;
+  expect((await sync()).errors).toHaveLength(1);
+  refusal = null;
+  bookmarks = [];
+  raindrops = [{ _id: 8, link: URL_A, title: "A", collection: { $id: 42 } }];
+  await sync();
+  await expectSettled([42, URL_A, "A"]);
 });
