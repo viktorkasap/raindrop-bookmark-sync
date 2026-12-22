@@ -97,7 +97,7 @@ listed separately in Current Mappings.
 
 - **Deletes are two-way and cascade.** Deleting a folder or collection on
   either side removes its counterpart and all descendants (raindrops go to
-  Raindrop's Trash, recoverable). To stop syncing a folder tree *without*
+  Raindrop's Trash, recoverable). To stop syncing a folder tree _without_
   deleting anything, use **Remove** on its mapping — that only disables sync.
 - **Renames are two-way.** Rename a mapped folder in the browser and its
   collection is renamed to match; rename the collection in Raindrop and the
@@ -108,16 +108,23 @@ listed separately in Current Mappings.
 
 ## Development
 
+Use Node.js 22: it is pinned in `.nvmrc`, and `package.json` requires `>=22`.
+
 ```bash
-npm install              # Install dependencies
-npm run watch:firefox    # Watch mode for Firefox
-npm run watch:chrome     # Watch mode for Chrome
-npm run start:firefox    # Run Firefox with extension
-npm run start:chrome     # Run Chrome with extension
-npm run build:all        # Build for both browsers
-npm run lint             # Lint extension
-npm run package:all      # Package for store submission
+npm install             # Install dependencies and the pre-commit hook
+npm run watch:firefox   # Development build, rebuilt on change (also watch:chrome)
+npm run build:firefox   # Production build in dist/firefox (also build:chrome, build:all)
+npm run start:firefox   # Launch a browser with the built extension (also start:chrome)
+npm test                # Run the unit tests once (also test:watch)
+npm run typecheck       # Check types
+npm run lint            # Lint dist/firefox with web-ext (build first)
+npm run check           # Everything CI runs: types, tests, both builds, lint
+npm run package:all     # Build and package both browsers for the stores
 ```
+
+The pre-commit hook formats the staged files with Prettier, then checks types and runs the unit tests.
+
+Branches, pull requests and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Permissions
 
@@ -135,7 +142,8 @@ See [Privacy Policy](PRIVACY_POLICY.md) for details.
 ## Support
 
 If you encounter issues or have questions:
-- [Open an issue](https://github.com/victorkasap/raindrop-bookmark-sync/issues)
+
+- [Open an issue](https://github.com/viktorkasap/raindrop-bookmark-sync/issues)
 
 ## License
 

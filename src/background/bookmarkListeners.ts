@@ -1,15 +1,10 @@
 // Firefox Bookmark Event Listeners
 
-import browser, { Bookmarks } from 'webextension-polyfill';
-import {
-  getSettings,
-  findMappingByFirefoxId,
-  findBookmarkLink,
-  isAuthenticated,
-} from './storage';
-import { logger } from '../utils/logger';
-import { computeBookmarkHash, isValidSyncUrl } from '../utils/hash';
-import { isBookmarkNode } from '../utils/bookmarkNode';
+import browser, { Bookmarks } from "webextension-polyfill";
+import { getSettings, findMappingByFirefoxId, findBookmarkLink, isAuthenticated } from "./storage";
+import { logger } from "../utils/logger";
+import { computeBookmarkHash, isValidSyncUrl } from "../utils/hash";
+import { isBookmarkNode } from "../utils/bookmarkNode";
 
 // Track operations to avoid duplicates during sync
 // Uses a depth counter instead of boolean to handle concurrent syncs correctly:
@@ -29,13 +24,13 @@ export function isSyncInProgress(): boolean {
   return syncDepth > 0;
 }
 
-// ==================== Debounced reconcile trigger (task 014) ====================
+// ==================== Debounced reconcile trigger ====================
 
 // One debounced trigger for every relevant bookmark event. The event itself
-// carries no payload anymore — reconcile re-derives everything from the
+// carries no payload — reconcile re-derives everything from the
 // three-way diff. Trailing debounce: a burst (import, drag of many) collapses
 // into one pass. If the MV3 SW dies before the timer fires, the periodic alarm
-// reconcile catches up (same guarantee the old queue had).
+// reconcile catches up.
 const RECONCILE_DEBOUNCE_MS = 800;
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -44,9 +39,7 @@ function scheduleReconcile(): void {
   reconcileTimer = setTimeout(() => {
     reconcileTimer = null;
     // Dynamic import breaks the module cycle (syncManager imports setSyncing).
-    void import('./syncManager')
-      .then((m) => m.reconcileAllMappings())
-      .catch((error) => logger.error('Debounced reconcile failed', error));
+    void import("./syncManager").then((m) => m.reconcileAllMappings()).catch((error) => logger.error("Debounced reconcile failed", error));
   }, RECONCILE_DEBOUNCE_MS);
 }
 
@@ -54,19 +47,13 @@ function scheduleReconcile(): void {
 // only when connected + auto-sync on.
 async function syncActive(): Promise<boolean> {
   if (isSyncInProgress()) return false;
-  const [authenticated, settings] = await Promise.all([
-    isAuthenticated(),
-    getSettings(),
-  ]);
+  const [authenticated, settings] = await Promise.all([isAuthenticated(), getSettings()]);
   return authenticated && settings.enabled;
 }
 
 // ==================== Event Listeners ====================
 
-async function handleBookmarkCreated(
-  id: string,
-  bookmark: Bookmarks.BookmarkTreeNode
-): Promise<void> {
+async function handleBookmarkCreated(id: string, bookmark: Bookmarks.BookmarkTreeNode): Promise<void> {
   if (isSyncInProgress()) return;
   if (!isBookmarkNode(bookmark)) return;
   if (!isValidSyncUrl(bookmark.url!)) return;
@@ -75,7 +62,7 @@ async function handleBookmarkCreated(
   const parentId = bookmark.parentId;
   if (!parentId) return;
   if (!(await hasSyncedAncestor(parentId))) {
-    logger.debug('Created bookmark has no synced ancestor, ignoring');
+    logger.debug("Created bookmark has no synced ancestor, ignoring");
     return;
   }
 
@@ -83,17 +70,14 @@ async function handleBookmarkCreated(
   scheduleReconcile();
 }
 
-async function handleBookmarkRemoved(
-  id: string,
-  _removeInfo: Bookmarks.OnRemovedRemoveInfoType
-): Promise<void> {
+async function handleBookmarkRemoved(id: string, _removeInfo: Bookmarks.OnRemovedRemoveInfoType): Promise<void> {
   if (!(await syncActive())) return;
 
   // Relevant if a linked bookmark, or a mapped folder itself, was removed.
   const link = await findBookmarkLink(id);
   const mapping = link ? null : await findMappingByFirefoxId(id);
   if (!link && !mapping) {
-    logger.debug('Removed node is neither linked nor a mapped folder, ignoring');
+    logger.debug("Removed node is neither linked nor a mapped folder, ignoring");
     return;
   }
 
@@ -101,10 +85,7 @@ async function handleBookmarkRemoved(
   scheduleReconcile();
 }
 
-async function handleBookmarkChanged(
-  id: string,
-  changeInfo: Bookmarks.OnChangedChangeInfoType
-): Promise<void> {
+async function handleBookmarkChanged(id: string, changeInfo: Bookmarks.OnChangedChangeInfoType): Promise<void> {
   if (!(await syncActive())) return;
 
   const link = await findBookmarkLink(id);
@@ -113,7 +94,7 @@ async function handleBookmarkChanged(
     const newTitle = changeInfo.title ?? link.title; // '' is a real edit: the title was cleared
     const newUrl = changeInfo.url || link.url;
     if (computeBookmarkHash(newUrl, newTitle) === link.contentHash) {
-      logger.debug('Content hash unchanged, ignoring change event');
+      logger.debug("Content hash unchanged, ignoring change event");
       return;
     }
     logger.info(`Bookmark changed: ${newTitle}`);
@@ -125,7 +106,7 @@ async function handleBookmarkChanged(
   // three-way rename handles it; the periodic pass also detects renames, so
   // this is a best-effort fast path.
   if (await findMappingByFirefoxId(id)) {
-    logger.info('Mapped folder renamed');
+    logger.info("Mapped folder renamed");
     scheduleReconcile();
   }
 }
@@ -164,10 +145,7 @@ async function hasSyncedAncestor(folderId: string): Promise<boolean> {
   return false;
 }
 
-async function handleBookmarkMoved(
-  id: string,
-  moveInfo: Bookmarks.OnMovedMoveInfoType
-): Promise<void> {
+async function handleBookmarkMoved(id: string, moveInfo: Bookmarks.OnMovedMoveInfoType): Promise<void> {
   if (!(await syncActive())) return;
 
   // Relevant if the bookmark is already linked, or either end of the move is
@@ -179,14 +157,11 @@ async function handleBookmarkMoved(
     scheduleReconcile();
     return;
   }
-  if (
-    (await hasSyncedAncestor(moveInfo.oldParentId)) ||
-    (await hasSyncedAncestor(moveInfo.parentId))
-  ) {
+  if ((await hasSyncedAncestor(moveInfo.oldParentId)) || (await hasSyncedAncestor(moveInfo.parentId))) {
     scheduleReconcile();
     return;
   }
-  logger.debug('Move touches no synced tree, ignoring');
+  logger.debug("Move touches no synced tree, ignoring");
 }
 
 // ==================== Listener Management ====================
@@ -195,7 +170,7 @@ let listenersRegistered = false;
 
 export function registerBookmarkListeners(): void {
   if (listenersRegistered) {
-    logger.debug('Bookmark listeners already registered');
+    logger.debug("Bookmark listeners already registered");
     return;
   }
 
@@ -205,7 +180,7 @@ export function registerBookmarkListeners(): void {
   browser.bookmarks.onMoved.addListener(handleBookmarkMoved);
 
   listenersRegistered = true;
-  logger.info('Bookmark listeners registered');
+  logger.info("Bookmark listeners registered");
 }
 
 export function unregisterBookmarkListeners(): void {
@@ -221,13 +196,13 @@ export function unregisterBookmarkListeners(): void {
   // Cancel any armed reconcile. Every teardown path (disable auto-sync,
   // disconnect/blank-slate, last mapping removed) calls this, so a pending
   // timer must not fire afterwards: reconcileAllMappings has no enabled gate,
-  // so a late pass would push/pull after the user disabled sync (task 007) or
-  // write into freshly-wiped storage after disconnect (task 011).
+  // so a late pass would push/pull after the user disabled sync or
+  // write into freshly-wiped storage after disconnect.
   if (reconcileTimer) {
     clearTimeout(reconcileTimer);
     reconcileTimer = null;
   }
 
   listenersRegistered = false;
-  logger.info('Bookmark listeners unregistered');
+  logger.info("Bookmark listeners unregistered");
 }
