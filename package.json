@@ -1,6 +1,6 @@
 {
   "name": "raindrop-bookmark-sync",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Two-way sync between Firefox bookmarks and Raindrop.io",
   "engines": {
     "node": ">=22"
