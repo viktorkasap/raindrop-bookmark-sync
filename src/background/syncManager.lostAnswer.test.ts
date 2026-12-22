@@ -649,3 +649,28 @@ it("forgets a creation that Raindrop refused", async () => {
   await sync();
   await expectSettled([42, URL_A, "A"]);
 });
+
+// The same version found in Raindrop later is someone else's edit, so Raindrop wins.
+it("forgets the sent version of an update that Raindrop refused", async () => {
+  linkedBookmark();
+  bookmark().title = "B";
+  refusal = 400;
+  expect((await sync()).errors).toHaveLength(1);
+  refusal = null;
+  raindrops[0].title = "B";
+  bookmark().title = "C";
+  await sync();
+  await expectSettled([42, URL_A, "B"]);
+});
+
+it("keeps the links when Full Resync cannot forget the sent creations", async () => {
+  linkedBookmark();
+  const remove = browserMock.storage.local.remove.getMockImplementation()!;
+  browserMock.storage.local.remove.mockImplementation(async (keys: string | string[]) => {
+    if ([keys].flat().includes(STORAGE_KEYS.SENT_CREATIONS)) throw new Error("Storage failed");
+    return remove(keys);
+  });
+  const { performFullResync } = await import("./syncManager");
+  await finish(performFullResync()).catch(() => {});
+  expect(store[STORAGE_KEYS.BOOKMARK_LINKS]).toHaveLength(1);
+});

@@ -662,7 +662,16 @@ async function runReconcilePass(checkLock: LockCheck): Promise<ReconcileResult> 
             }
             const sent = sentVersionOf(bLoc!.node, bLoc!.mappingId);
             await updateBookmarkLink(link.id, { sent });
-            await updateRaindrop(link.raindropId, updates);
+            try {
+              await updateRaindrop(link.raindropId, updates);
+            } catch (error) {
+              if (isRaindropApiRefusal(error)) {
+                await updateBookmarkLink(link.id, { sent: undefined }).catch((failure) =>
+                  logger.warn("Failed to forget the refused update", failure)
+                );
+              }
+              throw error;
+            }
             await updateBookmarkLink(link.id, {
               ...sent,
               sent: undefined,
@@ -1117,8 +1126,9 @@ export async function performFullResync(): Promise<{
   // global reconcile N times, attributing everything to the first mapping.
   try {
     const r = await withReconcileLock(async (checkLock) => {
-      await saveBookmarkLinks([]);
+      // Sent creations first: left without the reset of the links, one could send a raindrop to Trash.
       await clearSentCreations();
+      await saveBookmarkLinks([]);
       return runReconcilePass(checkLock);
     });
     if (!r) return { success: false, results, errors, busy: true };
