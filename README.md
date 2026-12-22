@@ -145,6 +145,18 @@ If you encounter issues or have questions:
 
 - [Open an issue](https://github.com/viktorkasap/raindrop-bookmark-sync/issues)
 
+## Contributors
+
+Thanks to everyone who has contributed code:
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/xiao-baii"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/55825595%3Fv%3D4&w=96&h=96&fit=cover&mask=circle" width="48" height="48" alt="" /><br /><sub>xiao-baii</sub></a>
+    </td>
+  </tr>
+</table>
+
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.
