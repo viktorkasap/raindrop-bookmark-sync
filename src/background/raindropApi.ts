@@ -10,6 +10,7 @@ import {
   CollectionsResponse,
   RaindropsResponse,
   RaindropApiResponse,
+  MAX_RAINDROPS_PER_REQUEST,
 } from "../types/raindrop";
 import ky, { type Options, HTTPError } from "ky";
 import { getApiToken, clearApiToken, withStorageLock } from "./storage";
@@ -305,12 +306,10 @@ export async function createRaindrop(data: CreateRaindropData): Promise<Raindrop
 export async function createRaindrops(items: CreateRaindropData[]): Promise<Raindrop[]> {
   if (items.length === 0) return [];
 
-  // Raindrop API allows max 100 items per bulk request
-  const CHUNK_SIZE = 100;
   const results: Raindrop[] = [];
 
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < items.length; i += MAX_RAINDROPS_PER_REQUEST) {
+    const chunk = items.slice(i, i + MAX_RAINDROPS_PER_REQUEST);
     const response = await apiRequest<{ result: boolean; items: Raindrop[] }>("POST", "/raindrops", { items: chunk });
 
     if (response.result && response.items) {

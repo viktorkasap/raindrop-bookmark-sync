@@ -1,5 +1,7 @@
 // Raindrop.io API Types
 
+export const MAX_RAINDROPS_PER_REQUEST = 100;
+
 export interface Collection {
   _id: number;
   title: string;
@@ -7,7 +9,7 @@ export interface Collection {
   count: number;
   cover: string[];
   color: string;
-  view: 'list' | 'simple' | 'grid' | 'masonry';
+  view: "list" | "simple" | "grid" | "masonry";
   sort: number;
   public: boolean;
   expanded: boolean;
@@ -22,7 +24,7 @@ export interface Collection {
 export interface CreateCollectionData {
   title: string;
   parent?: { $id: number };
-  view?: 'list' | 'simple' | 'grid' | 'masonry';
+  view?: "list" | "simple" | "grid" | "masonry";
   public?: boolean;
   sort?: number;
   cover?: string[];
@@ -31,7 +33,7 @@ export interface CreateCollectionData {
 export interface UpdateCollectionData {
   title?: string;
   parent?: { $id: number };
-  view?: 'list' | 'simple' | 'grid' | 'masonry';
+  view?: "list" | "simple" | "grid" | "masonry";
   public?: boolean;
   sort?: number;
   expanded?: boolean;
@@ -44,7 +46,7 @@ export interface Raindrop {
   title: string;
   excerpt: string;
   note: string;
-  type: 'link' | 'article' | 'image' | 'video' | 'document' | 'audio';
+  type: "link" | "article" | "image" | "video" | "document" | "audio";
   cover: string;
   tags: string[];
   important: boolean;
@@ -81,7 +83,7 @@ export interface CreateRaindropData {
   important?: boolean;
   collection?: { $id: number };
   cover?: string;
-  type?: 'link' | 'article' | 'image' | 'video' | 'document' | 'audio';
+  type?: "link" | "article" | "image" | "video" | "document" | "audio";
   pleaseParse?: { weight?: number };
 }
 
@@ -117,4 +119,3 @@ export interface RaindropsResponse {
   count: number;
   collectionId: number;
 }
-
