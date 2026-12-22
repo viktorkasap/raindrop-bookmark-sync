@@ -1,14 +1,9 @@
 {
   "manifest_version": 2,
   "name": "Raindrop Bookmark Sync",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Two-way sync between Firefox bookmarks and Raindrop.io",
-  "permissions": [
-    "bookmarks",
-    "storage",
-    "alarms",
-    "https://api.raindrop.io/*"
-  ],
+  "permissions": ["bookmarks", "storage", "alarms", "https://api.raindrop.io/*"],
   "background": {
     "scripts": ["background.js"],
     "persistent": true
