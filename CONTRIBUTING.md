@@ -36,7 +36,7 @@ Do not open a public issue for a vulnerability. Report it privately: [Report a v
 
 Everyone whose pull request is merged is credited in two places:
 
-- The squash commit that releases the work to `main` names each contributor in a `Co-authored-by:` line, taken from the author line of their commits, so that GitHub lists them among the contributors.
+- The squash commit that releases the work to `main` names each contributor in a `Co-authored-by:` line with an email linked to their GitHub account (their GitHub no-reply address works), so that GitHub lists them among the contributors.
 - The maintainer adds them to "Contributors" in [README.md](README.md#contributors).
 
 ## Who approves

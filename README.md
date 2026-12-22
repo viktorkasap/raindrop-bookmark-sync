@@ -149,7 +149,7 @@ If you encounter issues or have questions:
 
 Thanks to everyone who has contributed code:
 
-- [@xiao-baii](https://github.com/xiao-baii)
+<a href="https://github.com/xiao-baii"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/55825595%3Fv%3D4&w=96&h=96&fit=cover&mask=circle" width="48" height="48" alt="xiao-baii" title="xiao-baii" /></a>
 
 ## License
 
