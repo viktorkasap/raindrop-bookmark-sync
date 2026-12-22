@@ -32,6 +32,13 @@ Do not open a public issue for a vulnerability. Report it privately: [Report a v
 6. CI must pass, and the maintainer reviews and merges the pull request.
 7. The issue is closed after the fix is released to `main`. A merge into `develop` leaves it open.
 
+## Credit
+
+Everyone whose pull request is merged is credited in two places:
+
+- The squash commit that releases the work to `main` names each contributor in a `Co-authored-by:` line with an email linked to their GitHub account (their GitHub no-reply address works), so that GitHub lists them among the contributors.
+- The maintainer adds them to "Contributors" in [README.md](README.md#contributors).
+
 ## Who approves
 
 Only the maintainer (the repository owner) approves and merges pull requests, and decides when `develop` is released to `main`.
